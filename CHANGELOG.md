@@ -1,0 +1,308 @@
+# Changelog
+
+This file lists the changes of each version.
+The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). A version name is `YEAR.MONTH.N`.
+Each version names its upstream base and the upstream commits that it ports (decision D-018).
+
+## [Unreleased]
+
+## [2026.12.5] - 2026-12-06
+
+The first public version, and the first under the name VagaStrata. Upstream base: v0.2.27 (117c554a8) with the nine
+ports of 2026.12.4; the engine code is that of 2026.12.4.
+
+### Changed
+
+- `LICENSE`: a copyright line for the VagaStrata changes (Khaki Khameleon) under upstream's line.
+- docs/NEW_MODEL.md restores a removed family from upstream's v0.2.27 tag, so it works in any clone.
+  docs/UPSTREAM.md: how to set up upstream in a clone.
+- `vaga/upstream_digest.py` also works in a clone without upstream's history (it starts at the "Reviewed up to"
+  row).
+- The fork's name is VagaStrata (was StrixStrata, decision D-019): the programs `vagastrata.exe` and
+  `vagastrata-vision.exe`, the tools folder `vaga/` (was `strix/`), the build folders `build/vaga-q4_lite` and
+  `build/vaga-vision`, the build settings `VAGA_CUDA` and `VAGA_JOBS` (in `vaga/local.cmd`), and the API model name
+  `qwen4-35b-a3b-vaga` in the daily run configs. Upstream's internal names stay. The records of earlier versions
+  below use the new names; the rows of `research/data` keep the names under which they were recorded.
+- README.md: the speed of 2026.12.4 through the API server (EXP-0017, EXP-0018), pictures, and the dated comparison
+  with llama.cpp b12974.
+
+### Fixed
+
+- `vaga/bench.py` recorded the full path of the llama.cpp log in `engine_log`; it records the file name now. Three
+  rows of `research/data/bench.jsonl` are corrected.
+
+## [2026.12.4] - 2026-12-06
+
+Upstream base: v0.2.27 (117c554a8), plus the seven ported commits of 2026.12.3 and two commits of upstream `main`
+after v0.2.28 by Niko1221: `f9f5e3599` and `ab98cf3af` (EXP-0018). The engine changes in
+`engine/src/core/expert_source.cpp` and `engine/src/platform/memory.cpp` (EXP-0017).
+
+### Added
+
+- `vaga/bench_warm.py`: compares two setups on a warm server. Sessions run in a balanced order (A, B, B, A, A, B);
+  each session sends 2 warm-up requests and 6 measured requests (about 4,100 prompt tokens, 128 written tokens) and
+  reads the engine's own clock. The change is that of the session means, with its 95% range (Welch's t). Before each
+  session the script waits for 21 GiB of free RAM (`--min-free-start-gib`): in a test session with 19.9 GiB at the
+  start, free RAM fell to the 1.5 GiB limit of the RAM guard. Results: `research/data/bench_warm.jsonl`. It prints a
+  note when a setup has no `--resident-budget-gib` (EXP-0016).
+- research/EXP-0018: pictures in the daily setup. The answers are correct (4.6 to 6.6 s with the reader start, 1.4 s
+  from the cache), and a reader that cannot start gives HTTP 503 for the picture while text still works. The loaded,
+  idle CPU reader lowers the write speed by 8.8% and the read speed by about 3% (its 0.98 GiB of RAM; no CPU, no GPU
+  memory).
+- research/EXP-0017: the RAM copy and the shared GPU memory pool. All GPUs of the laptop share one pool of 18,311
+  MiB, and the engine maps 0.49 GiB after the RAM copy. A copy 1.04 GiB larger writes 19% faster.
+- research/EXP-0016: the resolution of the warm-server benchmark. An A/A comparison (the daily 256K config with a
+  14 GiB RAM copy, 3 + 3 sessions) gives a 95% range of ±2.4% for the read speed (one-shot runs: 5 to 22 points
+  wide) and of −8.4 to +7.3% for the write speed (no better than one-shot runs: the write speed falls about 7% in a
+  session). The warm server reads 44% faster than the one-shot runs (1,067 against 743 tok/s). A new start failure:
+  with 22.9 GiB of free RAM, the full RAM copy (16.14 GiB) is larger than the GPU's shared WDDM segment, and the
+  next GPU allocation fails (upstream #3725 cuts the copy only with two or more GPUs).
+
+### Changed
+
+- The server (ported from upstream `main` after v0.2.28, by Niko1221; EXP-0018): `f9f5e3599`: "Read pictures off"
+  means no reader, the reader comes from the engine in use, and a reader that cannot start never stops the engine;
+  `ab98cf3af`: its tests (the part for upstream's `.strata` picture work left out). docs/RUN.md and
+  docs/LIMITATIONS.md give the cost of the loaded reader.
+- The daily setup reads pictures: both daily run configs (outside the repository) have the elastic CPU reader with a
+  60 s idle time. A copy of each read the test picture correctly (6.9 and 5.9 s with the reader start), and the
+  reader stopped about 60 s after the picture (EXP-0018). docs/RUN.md shows the 60 s.
+- `vaga/upstream_digest.py` lists the commits and the releases after the "Reviewed up to" commit of
+  research/upstream.md (`--since` gives another start, also a tag), names the files that each commit changes in the
+  parts that we keep, and marks the commits that our history already holds (`cherry-pick -x`). On 2026-12-06 it
+  lists 0 commits after the review; from the last merge it lists 83, with the 7 ports marked.
+- `vaga/bench_compare.py` gives the 95% range of each change (Welch's t over the runs). The one-shot comparisons
+  of EXP-0011, EXP-0013 and EXP-0015 (3 runs of each setup, 4,096-token prompts) have a write-speed range 14 to 45
+  percentage points wide, and a read-speed range 5 to 22 points wide.
+- docs/BENCHMARK.md: the warm-server comparison, its resolution, the 95% range, and a fixed RAM copy
+  (`--set-arg=--resident-budget-gib=14`) for both setups. docs/UPSTREAM.md: set the "Reviewed up to" row after a
+  review. docs/LIMITATIONS.md: the 32K-token server check passed with 19.6 GiB of free RAM (7 of 7); no start with
+  much free RAM (one GPU). docs/ROADMAP.md: a more precise write-speed measurement is a "Next" item.
+- After the fix of the start failure (EXP-0017): docs/LIMITATIONS.md says that the RAM copy is at most about 15 GiB
+  here; docs/ROADMAP.md has "More experts in the RAM copy" in "Next"; docs/BENCHMARK.md says why a benchmark sets the
+  RAM copy; research/upstream.md lists the new engine changes.
+- The programs are named `vagastrata.exe` and `vagastrata-vision.exe` (were `strata.exe` and `strata-vision.exe`):
+  `vaga\build.cmd` and `vaga\build_vision.cmd` rename them after the build. The CMake targets keep upstream's names,
+  so that upstream commits still apply. The server's name check (`server.py`, "generic engine") concerns only
+  removed model families.
+- `vaga/upstream_digest.py` does not list `engine/src/image` as a kept path. `vaga/README.md` names the picture
+  reader `vagastrata-vision.exe`. docs/NEW_MODEL.md: the steps to restore a removed family after Phase B1.
+  docs/UPSTREAM.md: a conflict in a removed folder (`engine/src/q4lite`, `terminal/tools/image`) is solved with
+  `git rm`.
+- docs/ROADMAP.md, the order of "Now": (1) the upstream digest lists only new commits, and a warm-server benchmark;
+  (2) pictures in the daily setup; (3) the CPU expert path as one item for speed and quality, with a profile of the
+  expert pool first. "Next": measure the KV format, the draft layer and llama.cpp in one session.
+- research/upstream.md: the review of the 60 upstream commits after v0.2.28 (3 can help: `f9f5e3599`, `de8d8c508`,
+  `162e5e90c`), a "Reviewed up to" row, and #8285 on the watch list.
+
+### Removed
+
+- Phase B1 ([ROADMAP](docs/ROADMAP.md), decision D-018): 317 files and 89,206 lines that the build does not compile
+  and the server does not run or import (3,235 to 2,918 files). The engine does not change: the build only links the
+  same object files again. The git history keeps the removed parts; [NEW_MODEL.md](docs/NEW_MODEL.md) tells how to
+  restore a family.
+  - Upstream's separate `.strata` engine (`strata-q4-lite`), 80 files: `engine/src/q4lite`, its tests and headers,
+    `engine/include/strata/ling32` (only these tests used it) and 7 KV test scripts in `engine/tests/qwen4/kv`.
+  - The picture generator (`strata-image`, Qwen-Image 2.1, decision D-017), 119 files: `engine/src/image`,
+    `engine/include/strata/image`, the picture-generation tools `terminal/tools/image` and 13 tests. The picture
+    reader (`terminal/tools/vision`) does not use them.
+  - The merge tools `vaga/sync_upstream.py` and `vaga/removed.txt` (decision D-018).
+  - 116 tests, test data, mock engines and tools of the removed families (Qwen3.6, and Ornith-1.5 on its engine;
+    Inkling 2; Hy4-Flash; Ling 3.2) and backends (SYCL, Metal, DGX Spark). Step B2 removes the server and Control
+    code of these families.
+  - 10 lines of `.gitattributes` and 26 entries of `tools/no_ggml_allowlist.txt` that named removed files (Docker,
+    Apple tools, Metal, SYCL, the picture-generation tools).
+  - Checks (decisions D-016 and D-018): the build only links again, and `vagastrata.exe` keeps its size. The full Python
+    check: `py-tests` 3,760 passed, 0 failed; `py-serve` 2,232 passed, 3 failed (was 59): `test_server_script_mode.py`
+    and two picture-reader tests that pass when they run alone (a log file that a stand-in engine holds open);
+    `py-tools` 1,812 passed, 3 failed: the 2 known failures of `test_exit_with_parent.py`, and the settings register
+    (see Fixed). `vaga/server_check.py`: 5 of 5 checks passed. Its optional 32K-token prompt check stopped at the
+    test RAM guard (17.9 GiB of free RAM at the start; docs/LIMITATIONS.md).
+
+### Fixed
+
+- The engine (Windows, one GPU): the server did not start when much RAM was free (EXP-0016). Page-locked memory goes
+  to a pool of shared GPU memory that all GPUs share (18,311 MiB here). The engine filled it with its whole RAM copy
+  (16.14 GiB), and the next GPU allocation failed. Upstream's cut (#3725) ran only with two or more GPUs and not for
+  the whole copy, and its DXGI budget did not count the 1.4 GiB of the desktop on the integrated GPU. Now the copy
+  fits the pool's free part (read from DXGI and the PDH counters) minus 1 GiB for one GPU
+  (`engine/src/core/expert_source.cpp`, `engine/src/platform/memory.cpp`; research/EXP-0017). With 22.5 GiB of free
+  RAM, the copy is 15.04 GiB, the server check passes 7 of 7, and against 2026.12.3 with `--resident-budget-gib 14`
+  the warm benchmark gives write +19.3% (95% range +14.0 to +24.7%) and read +3.9% (+0.1 to +7.7%). When free RAM
+  limits the copy, it does not change (11.98 against 12.06 GiB with 18.6 GiB free). The yardstick result is
+  byte-identical to that of 2026.12.3.
+- research/upstream.md gave the tag object of v0.2.28 (`ea6895db0`) as its commit. The commit is `e654c3151`.
+- `terminal/data/settings-register.json` lists the four switches of the v0.2.28 ports (`STRATA_PF_FUSED_KQD`,
+  `STRATA_GR_DOWN_RPW`, `STRATA_GDN_TC_TILES4`, `STRATA_PF_S120_MID_ALL`), with upstream's entries. The ports kept our
+  register, so `tools/test_settings_register.py` failed; the full Python check of Phase B1 found it. docs/UPSTREAM.md
+  names this test for a port that adds a switch.
+
+## [2026.12.3] - 2026-12-05
+
+Upstream base: v0.2.27 (117c554a8), plus seven ported commits of v0.2.28 by Niko1221: `cc169b5ea`, `0f5334576`,
+`b1808a0f4`, `f0193c5da`, `ba384c847`, `9f7f0a994` and `2bdd134a2` ([EXP-0015](research/EXP-0015-ports-0.2.28.md)).
+
+### Added
+
+- research/EXP-0015: the ports of v0.2.28. The decode output is bit-identical; the new prompt path agrees better with
+  the decode path (mean KL 0.016 against 0.034); write +7.9% and read +1.5% (medians, within the noise); the server
+  check passes and reads the test picture correctly.
+- Decision D-018: port the useful upstream commits (`git cherry-pick -x`) instead of merging upstream releases.
+  research/upstream.md has the review of v0.2.28: 8 commits to port or to try, the others rejected with a reason.
+- Pictures: `vaga/build_vision.cmd` builds the picture reader `strata-vision`; research/EXP-0014 tests it with the
+  model's `mmproj-F16.gguf` (recorded in `research/models.md`): correct answers, about 2 s and 1 GiB of RAM for each
+  picture on the CPU. docs/RUN.md section 7 shows the run config. Decision D-017 replaces D-003: the picture reader
+  is `terminal/tools/vision`; `engine/src/image` is an unused picture generator.
+- research/EXP-0012: where the engine loses precision. The 12 speed defaults for sm_120 and the upstream #8017 and
+  #7916 switches are bit-exact; our model does not use the 4-bit prompt path; llama.cpp shows the same sensitivity on
+  plain text; the KV formats (int8, fp8) do not change the perplexity significantly; experts on the GPU give a
+  significantly lower perplexity than experts on the CPU (−2.5%). Raw data: `research/data/yardstick.jsonl`.
+- research/EXP-0013: three upstream switches in the daily setup. `STRATA_DF_PLE=1`, `STRATA_GRAPH_PRIO=1` and
+  `STRATA_LFUSE_PAIR=0` are bit-exact and not slower; `STRATA_ADAPT_OVERLAP_RESIDENT=1` gave no clear result.
+- Decision D-016: run the checks that match the change; the full Python check only after an upstream sync.
+- `vaga/yardstick.py`: the `prompt` and `pcompare` modes (the batched prompt path), and a paired test in `compare`
+  (the perplexity change per run with its 95% range and t).
+
+### Changed
+
+- The engine (ported, EXP-0015): the prompt path reads the UD-IQ4_XS experts on the fused tensor-core kernels
+  (`STRATA_PF_FUSED_KQD`, on by default for compute capability 12.0); the hyper-connection down kernel of a GGUF run
+  takes one row per warp at T=1 (`STRATA_GR_DOWN_RPW`). The server: a Qwen4 GGUF run keeps its picture reader.
+- The upstream process follows D-018. docs/UPSTREAM.md: a review and a port replace the sync. docs/ROADMAP.md: the
+  plan in order (the ports of v0.2.28, Phase B1, pictures, the CPU expert path) and Phase B in steps B1 to B5.
+  AGENTS.md: the commands, rule 4 (keep the paths of the code that we compile) and rule 11 (the full Python check
+  after a change to many Python parts). docs/NEW_MODEL.md, README.md and vaga/README.md follow.
+- The int8 KV cache claims of EXP-0010 are corrected in LIMITATIONS, BENCHMARK, ROADMAP and EXP-0010: its +0.9%
+  perplexity is not significant (t +1.3). docs/ROADMAP.md: the first item is now the precision of the CPU expert path.
+- AGENTS.md rules 5 and 11 follow D-016; rule 5 points to the yardstick instead of the near-tie test.
+- `vaga/bench_ab.py` pairs the runs by prompt length when A and B differ in more than their labels (it printed no
+  table for such an A/B before).
+
+## [2026.12.2] - 2026-12-04
+
+Upstream base: v0.2.27 (117c554a8). The engine changes in one file (`engine/src/core/expert_source.cpp`).
+
+### Added
+
+- research/EXP-0011: the cause of the `pinned-memory-exhausted` starts (a refused page-locked allocation of the RAM
+  copy keeps its commit charge), the engine fix, and a third reason why the answers change between requests: the
+  PCIe share, which the engine measures in the first request.
+- Decisions D-014 (the yardstick is the quality check: evaluate the numbers, do not reject a change for a KL above 0
+  alone) and D-015 (keep the adaptive tier and the measured draft costs in the daily setup; the answers can change
+  between requests). docs/BENCHMARK.md: how to read a yardstick result, with the reference numbers of EXP-0010.
+- `vaga/yardstick.py`: runs upstream's quant quality yardstick (`terminal/tools/quant_quality.py`: top-1
+  agreement, KL and perplexity on 5 texts of 1,000 tokens, teacher-forced). It changes a copy of the run config and
+  the yardstick's fixed options (for example `--set-arg=--kv=int8`), and puts the CUDA folder on PATH.
+- research/EXP-0010, parts 3 to 5: the answers change between requests because of the adaptive tier and the draft
+  policy, not prompt reuse; without them they are bit-identical. The KV format alone changes the first token of a
+  test prompt. Yardstick: the int8 KV cache gives 93.4% top-1 agreement with fp16 and 0.9% more perplexity. The cause
+  of the `pinned-memory-exhausted` starts: a failed page-locked attempt keeps its commit charge.
+  Raw data: `research/data/repeat.jsonl` and `research/data/yardstick.jsonl`.
+- `docs/NEW_MODEL.md`: how to try a new model (a new Qwen4 shape, a restored upstream family, or llama.cpp first).
+- `research/models.md`: the model files on this machine, with SHA-256, so that no model is downloaded twice.
+- Decisions D-011 (serve the models chosen for this machine, not one model) and D-012 (protect the hardware).
+- `vaga/bench.py` measures llama.cpp too (engine `llama`: `llama-server`, the model's own tokenizer). Each run
+  records the GPU temperature (start and peak), the mean SM clock and the Windows commit limit, and starts after a
+  cool-down to 55 C.
+- `vaga/bench_ab.py`: two setups in a balanced order (A, B, B, A, A, B), then the comparison.
+  `vaga/bench_compare.py --pair prompt` compares two engines or two models.
+- research/EXP-0008: VagaStrata 2026.12.1 against llama.cpp b12974, balanced: write +31%, read 4.2 times.
+- Decision D-013: quality before speed (also AGENTS.md rule 12).
+- research/EXP-0010, part 2: in one server, the same prompt gives other first-token probabilities in each request,
+  the same in two processes, also without the GPU expert cache. Prefix reuse is the main suspect.
+- `vaga/quality_check.py`: a quality gate of two engines on 8 chat prompts (first difference, near-tie test, mean
+  log-probability difference, prompt token counts). research/EXP-0010: VagaStrata 2026.12.1 against llama.cpp
+  b12974 fails it: VagaStrata's first-token probabilities change between runs; the cause is open.
+- research/EXP-0009: an expert profile from 14 traced prompts. No gain (write +2%, read -11%); the daily config
+  keeps the uniform profile. `vaga/bench.py` now also waits for 18 GiB of free commit before a run.
+- research/EXP-0006 (done): a profile of one token at 256K. The CPU expert pool takes 36% of each token (48% with
+  the draft layer) at about a quarter of the RAM bandwidth; the GPU cache work does not overlap it; E-cores do not help.
+
+### Changed
+
+- The goal in README.md, AGENTS.md, docs/ROADMAP.md and docs/LIMITATIONS.md follows D-011. AGENTS.md has a
+  hardware rule (D-012).
+- `vaga/repeat_check.py`: `--drop-arg`, `--set-arg` and `--env` as in `vaga/bench.py`. It compares all tokens,
+  not only the first one, and writes one JSON line to `research/data/repeat.jsonl`, also for a failed start.
+  `--label` is necessary.
+- `vaga/quality_check.py`: `--a-drop-arg`, `--a-set-arg`, `--a-env` and the same for B change a copy of each run
+  config. The run configs do not change, and a test writes the engine log to its own folder, not to the log of the
+  daily setup. The server stops when free RAM falls below 1.5 GiB.
+- docs/LIMITATIONS.md: the causes of the changing answers, the cost of the int8 KV cache, the cause of the
+  `pinned-memory-exhausted` starts, and `--expert-cache 0` (it means `auto` with an expert profile).
+- AGENTS.md rule 12 names the yardstick (D-014). docs/ROADMAP.md: the first item is now the source of the path
+  differences; the KV format of the daily setup is a Next item.
+
+### Fixed
+
+- The engine on Windows: a start no longer stops with `pinned-memory-exhausted` after a refused page-locked allocation
+  of the RAM copy. When the free commit is short, the engine allocates the copy first and registers it with the
+  driver afterwards (EXP-0011). Measured: 9 of 9 starts ok (the old engine: 6 of 51 failed on 2026-12-04), the same
+  output, the same write speed, 2.6% lower read speed.
+- `vaga/quality_check.py` left the server and its engine running when the server did not become ready in time.
+
+- `terminal/tools/make_profile.py` stopped at start (`conflicting option string: --n-layer`): our fork and upstream
+  v0.2.26 both added `--n-layer`, and the merge kept both. Our duplicate is removed.
+- `terminal/tools/iq_pack.py` stopped with `KeyError: 'qwen4exp.block_count'` on every GGUF that is not a
+  `qwen4exp` file (our in-place code from upstream PR #7790). It now leaves out no block for such a file, as
+  upstream does. The Qwen4 path does not change.
+
+### Removed
+
+- 43 more test files of removed parts. They import the removed packaging, update-feed, installer or Intel telemetry
+  code, or test modules that Phase A removed. The full Python check found them (they stopped `py-tools` and
+  `py-tests` at collection).
+- 2 more test files and 5 test methods that read the removed packaging scripts, Metal, SYCL or Qwen3.6 files.
+- The 63 tests of `py-tests` that read or ran removed files (the packaging install scripts, the desktop app, the
+  Metal and SYCL setup scripts, the removed engines' sources, the feed tool). 3 files had no test left and are
+  removed. All 63 passed on the tree before Phase A, and the rest of these files passes.
+
+## [2026.12.1] - 2026-12-04
+
+Upstream base: v0.2.27 (117c554a8).
+
+### Added
+
+- Benchmark tools: `vaga/bench.py`, `vaga/bench_compare.py` and the fixed prompt `vaga/bench/prompt.txt`.
+- Upstream tools: `vaga/sync_upstream.py` with `vaga/removed.txt`, and `vaga/upstream_digest.py`.
+- `vaga/server_check.py`: checks a running server (the model list, the effort levels, a known answer, a long
+  prompt and a second turn from the prompt cache).
+- Documents: README, AGENTS, this changelog, and `docs/` ROADMAP, LIMITATIONS, DECISIONS, STYLE, BUILD, RUN,
+  BENCHMARK and UPSTREAM.
+- `research/`: the experiments EXP-0001 to EXP-0006, `papers.md`, `upstream.md` and `data/bench.jsonl`.
+
+### Changed
+
+- Synced to upstream v0.2.27: official Qwen4 support, the Qwen4 speed changes (`STRATA_Q4_OPT`), the MTP
+  SpecDecoder and upstream's fix of the QSA prompt kernels. Measured at 256K context
+  ([EXP-0005](research/EXP-0005-sync-0.2.27.md)): write speed +26 to +40% without the draft layer and +2 to +3%
+  with it; read speed +3 to +30%.
+- `vaga/build.cmd` builds the shape `q4_lite`.
+- The branch `base-0.2.25` keeps version 2026.12.0 (the old base) as a fallback.
+
+### Removed
+
+- The shape `q4_35b`. It is equal to `q4_lite`, and only the name `q4_lite` compiles the Qwen4 speed changes.
+- Our reasoning-effort patch in `serve`. Upstream `serve/qwen4_dialect.py` maps the same words in the same way.
+- Phase A1: the desktop app (`app/`), the packaging, Docker and Nix files, the release tools, and the installer
+  wrappers `START-HERE.bat`, `UPDATE.bat` and `setup.sh`, with their tests.
+- Phase A2: the upstream documents (2,588 files in `docs/`), the GitHub files (`.github/`: 13 workflows, issue
+  templates, the sponsor file), `SUPPORTERS.md`, `tools/layout/` and `tools/research/`.
+- Phase A3: the SYCL (Intel Arc), Metal (Mac) and DGX Spark engines (`engine/sycl`, `engine/metal`,
+  `engine/spark`), with their CMake parts and tests.
+- Phase A4: the Qwen3.6, Inkling 2, Hy4-Flash and Ling 3.2 engines (`engine/src/qwen35`, `inkling2`, `hy4flash`,
+  `hy4flash_gguf`, `ling32`), their headers, tests and CMake parts, and `tools/hy4*`. `strata.exe` is 40.9 MB
+  (was 45.1 MB).
+- Phase A in total: 8,715 to 3,264 files, and 1.39 million fewer lines. C++/CUDA (without `third_party`) is now
+  about 354,000 lines; Python about 333,000 lines.
+
+## [2026.12.0] - 2026-12-04
+
+Upstream base: v0.2.25 (781d7d55a).
+
+### Added
+
+- Qwen4-35B-A3B support from upstream pull request #7790: the merged GGUF tensors are read in place, the in-file
+  MTP block, the `qwen4` tokenizer and the reasoning-effort words.
+- The fix of the QSA prompt kernels from upstream pull request #7835.
+- The shape `q4_35b` and `vaga/build.cmd`.

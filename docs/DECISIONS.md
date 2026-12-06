@@ -1,0 +1,221 @@
+# Decisions
+
+This page records each decision about the direction of this fork, with its reason.
+Add a new decision at the end. Do not change an old decision: write a new one that replaces it.
+
+Format: number, date, decision, reason, result.
+
+## D-001 (2026-12-04): Base the fork on Strata
+
+- **Decision:** Base the fork on Strata ([Niko1221/Strata](https://github.com/Niko1221/Strata), MIT).
+  Do not base it on PolyStrata or RustingStrata.
+- **Reason:** Strata was the fastest engine for Qwen4-35B-A3B on the target laptop
+  (see [EXP-0001](../research/EXP-0001-engine-comparison.md)). A C++/CUDA build of one shape takes about 5 minutes,
+  and a change to one file rebuilds in about 30 seconds. The Rust engine needed 7.5 minutes for each change.
+- **Result:** The fork started from upstream v0.2.25 with upstream PR #7790 (Qwen4) and PR #7835 (QSA fix).
+
+## D-002 (2026-12-04): One model family, one backend, one machine class
+
+- **Decision:** The fork runs the Qwen4 family (shape `q4_lite`) with CUDA on an 8 GB RTX 50 laptop.
+  llama.cpp is the engine for other models and the reference for correctness.
+- **Reason:** Each Strata model family is a separate engine that is made by hand for that model.
+  Each backend multiplies the work for each change. We cannot test HIP, SYCL or Metal.
+- **Result:** We remove the other model engines (Qwen3.6, Ling 3.2, Inkling 2, Hy4-Flash) and the HIP, SYCL and
+  Metal backends. Other shapes of the Qwen4 family stay, because they are only header files.
+
+## D-003 (2026-12-04): Keep the vision code
+
+- **Decision:** Keep the code that reads pictures (`engine/src/image`, the picture reader in `serve`).
+- **Reason:** Vision can be useful later. It can run on the CPU, which does not use VRAM.
+- **Result:** Vision is not built or tested now. It is a "Later" item in the [roadmap](ROADMAP.md).
+
+## D-004 (2026-12-04): Sync to upstream v0.2.27 and keep in-place GGUF reading
+
+- **Decision:** Merge upstream v0.2.27 (117c554a8). Keep our code that reads the merged tensors of the GGUF in place
+  (`attn_qkv_gate`, `ssm_beta_alpha`, `hc_*_down_inject`).
+- **Reason:** Upstream v0.2.26 added official Qwen4 support and closed PR #7790. Upstream reads the GGUF only after
+  it writes a 40-block copy of shard 1 (about 20 GB more disk for UD-IQ4_XS). The target laptop has little free disk.
+- **Result:** Our own changes on top of upstream are about 550 lines in 10 files.
+
+## D-005 (2026-12-04): Use the shape name `q4_lite`
+
+- **Decision:** Build the shape `q4_lite`. Remove our shape `q4_35b`.
+- **Reason:** The two shapes have the same values. Upstream compiles its Qwen4 speed changes (`STRATA_Q4_OPT`) and
+  the Loop adapter only for the name `q4_lite` (`engine/cmake/strata_geometry.cmake`).
+- **Result:** `vaga/build.cmd` builds `q4_lite` by default.
+
+## D-006 (2026-12-04): Delete first, restructure later
+
+- **Decision:** Phase A only deletes parts. It does not move or rename the files that stay.
+  The fork stays merge-compatible with upstream until upstream's Qwen4 work slows down.
+  Then Phase B restructures the code, and we take single upstream fixes by hand.
+- **Reason:** Upstream changes its Qwen4 code every day. A merge is the cheapest way to get these changes.
+  Moved or split files make each merge hard.
+- **Result:** `vaga/sync_upstream.py` merges a new upstream release and removes what we deleted.
+
+## D-007 (2026-12-04): Keep the full upstream history
+
+- **Decision:** Keep the full git history of upstream in this repository.
+- **Reason:** A merge needs the shared history. The history is about 150 MB.
+- **Result:** If the repository becomes public, push it as a separate repository, not as a GitHub fork.
+
+## D-008 (2026-12-04): Drop our reasoning-effort patch
+
+- **Decision:** Remove our patch for the reasoning-effort words in `serve`.
+- **Reason:** Upstream `serve/qwen4_dialect.py` maps the same words in the same way
+  (`medium` to `high`, `max` to `xhigh`, `off` to thinking off).
+- **Result:** The server uses upstream code for reasoning effort.
+
+## D-009 (2026-12-04): A switch for an experiment has a time limit
+
+- **Decision:** A new switch for an experiment (an environment variable or an option) stays for a maximum of about
+  two weeks. Then make it the default, or delete it.
+- **Reason:** Upstream has about 1,555 `STRATA_*` switches in the engine. Old switches make the code hard to read
+  and hard to test.
+- **Result:** Each experiment in [research](../research/README.md) names the switches that it adds.
+
+## D-010 (2026-12-04): Docs in STE style, with technical facts only
+
+- **Decision:** Write the docs in the style of [STYLE.md](STYLE.md) (ASD-STE100). Write only technical facts.
+- **Reason:** Short, clear text is easy to keep correct. The repository can become public.
+- **Result:** The docs of upstream are removed. A small new set replaces them.
+
+## D-011 (2026-12-04): Serve the models of this machine, not one model
+
+- **Decision:** The goal is the fastest inference of the models that are chosen for this machine: MoE, dense and
+  looped models. Qwen4-35B-A3B is the first and current model. This decision replaces the "one model family" part
+  of D-002. The single backend (CUDA) and the single machine class stay.
+- **Reason:** New models come out often. A new model must be cheap to try and to compare with the current one.
+- **Result:**
+  - [NEW_MODEL.md](NEW_MODEL.md) gives the path for each kind of model: a new shape of a family that the engine
+    has; a family that upstream has (restore it); a new architecture (llama.cpp first, a port only if measurements
+    justify it).
+  - The benchmark tools get llama.cpp support, so each model and each engine is measured in the same way.
+  - The Phase A removals stay reversible: no path moved, and `vaga/removed.txt` lists each removed path.
+
+## D-012 (2026-12-04): Protect the hardware
+
+- **Decision:** Work in a way that keeps the wear on the SSD, the battery and the cooling low.
+- **Reason:** The test machine is a laptop with one 512 GB SSD that is about 85% full. Writes wear an SSD; reads
+  do not. A nearly full SSD wears faster. Heat and a full charge age a battery.
+- **Result:** These rules (also in [AGENTS.md](../AGENTS.md)):
+  - Download each model one time. Record its SHA-256 in [research/models.md](../research/models.md). Do not delete
+    a model and download it again.
+  - Read model files in place. Do not write a copy of a model file if another way exists.
+  - Before a write of more than 1 GB, check the free disk. Keep at least 15% of the SSD free.
+  - Keep enough free RAM, so that Windows does not write to the page file.
+  - Use incremental builds. Run the targeted tests first. Run the full Python check (about 1 hour) only before a
+    merge into `main`.
+  - Keep benchmark runs short, and record the GPU temperature.
+
+## D-013 (2026-12-04): Quality before speed
+
+- **Decision:** Answer quality comes before speed. Do not accept a change that lowers quality to gain speed.
+  A change that alters the output (expert skipping, a smaller KV format, an expert subset, a draft rule) needs a
+  quality measurement with `vaga/quality_check.py` and the agreement of the person who uses the machine.
+- **Reason:** The fork serves real work. A fast wrong answer has no value.
+- **Result:** The open quality finding of [EXP-0010](../research/EXP-0010-quality-gate.md) is the first item of the
+  roadmap. Research items that change the output (KEEP, CECAR, upstream #7676) wait until the quality gate is
+  reliable.
+
+## D-014 (2026-12-04): The yardstick is the quality check
+
+- **Decision:** Measure each change that can alter the output with the yardstick (`vaga/yardstick.py`): the top-1
+  agreement and the KL divergence against a reference run, and the perplexity, for each text and in total. Evaluate
+  the numbers together with the speed gain. A KL above 0 alone is not a reason to reject a change. The person who
+  uses the machine decides. This decision replaces the measurement part of D-013 (`vaga/quality_check.py`).
+  The rest of D-013 stays: quality comes before speed.
+- **Reason:** The gate of `vaga/quality_check.py` compares 8 greedy answers and stops at the first different token.
+  It cannot show which of two paths is closer to the model ([EXP-0010](../research/EXP-0010-quality-gate.md)).
+  The yardstick compares the next-token probabilities at 4,995 positions of 5 fixed texts. The perplexity shows if a
+  run predicts real text worse. The KL and the top-1 agreement show how different a run is from the reference. Paths
+  that should give the same numbers already differ by a mean KL of about 0.05, so "KL = 0" is not a useful rule.
+- **Result:**
+  - AGENTS.md rule 12 names the yardstick. [BENCHMARK.md](BENCHMARK.md) gives the reference numbers to compare with.
+  - The rule for the trade-off between quality and speed is open. It comes when more changes are measured.
+  - `vaga/quality_check.py` stays as a check of the server path: the chat template, the prompt token counts and the
+    answers.
+  - The research items that wait for a reliable quality check (D-013) can now be measured.
+
+## D-015 (2026-12-04): Keep the adaptive parts of the daily setup
+
+- **Decision:** Keep the adaptive tier and the measured window costs of the draft policy in the daily run config.
+  Accept that the same request can give a different answer each time.
+- **Reason:** The causes of the changing answers are known and are not faults
+  ([EXP-0010](../research/EXP-0010-quality-gate.md)): the adaptive tier changes which experts the GPU computes, and
+  the draft policy changes the verify windows. The yardstick showed no clear loss of quality when part of the experts
+  run on the GPU: the perplexity changed in both directions on single texts. Without the adaptive tier, the hit rate
+  of the expert cache fell from about 45% to 4% (EXP-0010, part 3).
+- **Result:** A test that needs repeatable answers uses `--adapt-swaps 0` and no drafts (`--suffix-draft 0`, no
+  `--mtp`), or the fixed setup of the yardstick. The answers of the daily server are not a check between builds.
+
+## D-016 (2026-12-04): Run the checks that match the change
+
+- **Decision:** Run the checks for the code that changed. Run the full Python check (about 1 hour) only after an
+  upstream sync. This decision replaces the part of D-012 that runs the full Python check before each merge into
+  `main`.
+
+  | What changed | What to run |
+  |---|---|
+  | `docs/`, `research/`, `vaga/` | `tools/check_links.py` (a few seconds), and one run of a changed tool |
+  | the engine (C++) | the build, then AGENTS.md rule 5: the benchmark and, if the output can change, the yardstick |
+  | `terminal/serve` | `py-serve` and `vaga/server_check.py` |
+  | a tool in `terminal/tools` | the test files of that tool |
+  | an upstream sync | the full Python check, one time |
+
+- **Reason:** The three Python suites test only `terminal/` and `tools/`. None of them tests `vaga/`, the docs or the
+  C++ engine. Of the 349 files of `py-tests`, 24 import the server; the others test the installer, the launcher and
+  the CLI. In `py-serve`, 34 of 224 files test removed model families. A full run for a change that it cannot test
+  costs an hour of CPU time and heat and gives no information (D-012).
+- **Result:** AGENTS.md rules 5 and 11 point to this table. Phase B removes most of the unused tests.
+
+## D-017 (2026-12-05): The picture reader is `terminal/tools/vision`, not `engine/src/image`
+
+- **Decision:** Keep the picture reader `strata-vision` (`terminal/tools/vision`, Strata's own Qwen vision tower) and
+  the server's picture path. `engine/src/image` is not a picture reader: it is a test program for picture generation
+  (`strata-image`, Qwen-Image 2.1) that no build and no server uses. Remove it in the next deletion pass. This
+  decision replaces D-003.
+- **Reason:** D-003 kept `engine/src/image` as "the code that reads pictures". Its own header says otherwise. The real
+  reader works with this model on this laptop ([EXP-0014](../research/EXP-0014-pictures.md)).
+- **Result:** `vaga\build_vision.cmd` builds the reader. Pictures enter the daily setup after the sync to upstream
+  v0.2.28, which adds picture support for the `q4_lite` engine.
+
+## D-018 (2026-12-05): Port useful upstream commits; do not merge releases
+
+- **Decision:** Do not merge upstream releases any more. Review each release, and port the single commits that help
+  here with `git cherry-pick -x`: commits that change code that we compile or run (the general engine, the server and
+  the tools that we use). Keep a port only when it is measured to help (decisions D-013 and D-014). If upstream
+  solves a problem that we solved in another way (for example #8207 against
+  [EXP-0011](../research/EXP-0011-commit-double-charge.md)), measure both and keep the better one. Record each
+  reviewed commit in [research/upstream.md](../research/upstream.md). This decision replaces D-006 and the
+  `vaga/removed.txt` part of D-011.
+- **Reason:**
+  - Upstream's Qwen4 work moved to a separate engine (`strata-q4-lite`, `engine/src/q4lite`). It reads only
+    upstream's own `.strata` files, and our build does not compile it.
+  - A merge of v0.2.28 adds 93 files and 29,467 lines to our tree. About 170 of these lines change code that we
+    compile. 7 of its 151 commits help here. A fork that merges grows with upstream; this fork must stay small and
+    clear.
+- **Result:**
+  - Phase B starts now ([ROADMAP.md](ROADMAP.md), steps B1 to B5): there is no merge to keep possible. Keep the paths
+    of the upstream files that we compile, so that later commits apply to them. Delete what we do not compile or run.
+  - `vaga/sync_upstream.py` and `vaga/removed.txt` are not used any more; step B1 deletes them. The git history
+    keeps every removed part.
+  - [UPSTREAM.md](UPSTREAM.md) gives the procedure. AGENTS.md rule 4 changes.
+  - The full Python check of D-016 runs after a change to many Python parts (a port of many server commits, or a
+    Phase B step that removes Python code), not after a sync.
+  - Pictures enter the daily setup after the port of the server's reader commit of v0.2.28, not after a sync (this
+    changes the result of D-017).
+  - Costs: each port takes some work by hand, and an upstream improvement arrives only when we review and port it.
+
+## D-019 (2026-12-06): The fork's name is VagaStrata
+
+- **Decision:** Rename the fork from StrixStrata to VagaStrata in everything that the fork owns: the documents, the
+  programs (`vagastrata.exe`, `vagastrata-vision.exe`), the tools folder (`vaga/`), the build folders
+  (`build/vaga-*`), the build settings (`VAGA_CUDA`, `VAGA_JOBS`) and the API model name of the daily run configs
+  (`qwen4-35b-a3b-vaga`). Keep upstream's internal names (the `STRATA_*` switches, the CMake targets, the Python
+  packages), and keep the measured data as they were recorded.
+- **Reason:** The fork becomes a public repository with its own name. Upstream's internal names stay, so that
+  upstream commits still apply (D-018).
+- **Result:** Version 2026.12.4 is the last one under the old name. Rows of `research/data` keep the old program and
+  label names.
+
