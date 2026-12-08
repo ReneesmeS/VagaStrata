@@ -30,7 +30,9 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/strata_symbols.cmake)   # -DSTRATA_KEE
 # be read back to the exact source line
 if(MSVC AND CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT STRATA_KEEP_SYMBOLS)   # (STRATA_KEEP_SYMBOLS has its own /Z7 + /DEBUG, cmake/strata_symbols.cmake)
   add_compile_options($<$<COMPILE_LANGUAGE:CXX>:/Zi>)
-  add_link_options(/DEBUG /OPT:REF /OPT:ICF)
+  # VagaStrata: /PDBALTPATH:%_PDB% writes only the file name of the PDB into the exe, not the path of the build
+  # folder. That path can contain the user name of the build machine.
+  add_link_options(/DEBUG /OPT:REF /OPT:ICF /PDBALTPATH:%_PDB%)
 endif()
 
 # The prebuilt release (setup.py downloads it, so users need no compiler): ggml's CPU backend for any AVX2 CPU

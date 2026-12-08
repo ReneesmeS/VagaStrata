@@ -34,6 +34,11 @@ paths. The pack can be next to the model.
    python terminal\tools\mtp_rt_q4.py --gguf <shard 1> --out <pack>\mtp-rt
    ```
 
+   Use a shard 1 with Qwen's draft layer of 2026-12-07: Unsloth's revision `9bf175881f72` or later. With `--spec 3`,
+   it writes about 8% faster than the older draft layer ([EXP-0020](../research/EXP-0020-draft-layer-1207.md)). To
+   update an older shard 1 in place, read and then run Unsloth's `MTP/graft_mtp.py`: it downloads only the draft
+   layer (0.59 GB) and checks the SHA-256 of the old and the new file.
+
 3. Make an expert profile (uniform):
 
    ```bat
@@ -49,10 +54,11 @@ The server reads a JSON run config. This example is for 8 GB of VRAM, 32 GB of R
   "exe": "<repository>\\build\\vaga-q4_lite\\vagastrata.exe",
   "args": ["--pack", "<pack>", "--native", "<shard 1>", "--ple-gguf", "<shard 2>",
            "--expert-profile", "<pack>\\expert-profile.bin", "--expert-cache", "auto", "--prefill", "auto",
-           "--max-context", "262144", "--kv", "int8", "--mtp", "<pack>\\mtp-rt", "--spec", "2",
+           "--max-context", "262144", "--kv", "int8", "--kv-resident", "20480",
+           "--mtp", "<pack>\\mtp-rt", "--spec", "3",
            "--resident-experts", "--pool-affinity", "p-cores", "--vram-reserve-mib", "300",
            "--conversation-cache-mib", "0"],
-  "env": {"STRATA_MTP_KEEP": "1"},
+  "env": {"STRATA_MTP_KEEP": "1", "STRATA_FILE_RELEASE": "1"},
   "cwd": "<repository>\\terminal",
   "tokenizer": "<pack>\\tokenizer",
   "model_name": "qwen4-35b-a3b",
@@ -67,16 +73,22 @@ Why these options:
 | Option | Reason |
 |---|---|
 | `--ple-gguf <shard 2>` | Without the n-gram table, every result changes. |
-| `--resident-experts` | Keeps a RAM copy of most experts and always leaves 4 GiB of RAM free. The default mode pins all experts, and Windows refuses that on a 32 GB machine. |
+| `--resident-experts` | Keeps a RAM copy of most experts and leaves 4 GiB of RAM free after the copy at the start. The default mode pins all experts, and Windows refuses that on a 32 GB machine. |
 | `--conversation-cache-mib 0` | The default cache takes up to 8 GiB of RAM. Then Windows cannot page-lock the RAM copy. |
 | `--pool-affinity p-cores` | The CPU experts run on the P-cores. |
-| `STRATA_MTP_KEEP=1` | At 256K with the int8 KV cache, the engine otherwise removes the draft layer to free VRAM. |
+| `--kv-resident 20480` | The whole KV cache goes to page-locked RAM, and 20,480 cells of each attention layer stay in VRAM. The freed VRAM holds about 1,540 more experts: write +13.8%, read +33% at 4K and +68% at 24K ([EXP-0019](../research/EXP-0019-kv-in-ram.md)). The output does not change. During a request, the server keeps about 2.9 GiB less RAM free: close large programs first. |
+| `STRATA_FILE_RELEASE=1` | After a prompt, the engine fills the borrowed expert slots again from the model file. This switch moves those mapped pages out of the engine's working set. Without it, free RAM can fall below 1.5 GiB. |
+| `STRATA_MTP_KEEP=1` | At 256K, the engine can remove the draft layer to free VRAM (with the whole KV cache in VRAM, it does). This switch keeps it. |
 
-For 128K context, set `--max-context` to `131072`. The engine then keeps more experts in VRAM.
+For 128K context, set `--max-context` to `131072`. With `--kv-resident`, the KV cache in RAM is then half as large, so
+the RAM copy can hold about 1.3 GiB more experts [E].
 
 ## 5. Start the server
 
-1. Close large programs. The engine needs about 17 GB of RAM.
+1. Close large programs. Start with about 24 GB of free RAM: the engine page-locks about 15 GiB (the RAM copy and the
+   KV cache), and during a request it uses up to about 21 GiB, with pages of the model file that Windows can drop
+   ([EXP-0019](../research/EXP-0019-kv-in-ram.md)). With less free RAM, the RAM copy is smaller and the engine writes
+   more slowly.
 2. Start the server from the `terminal` folder:
 
    ```bat
@@ -122,6 +134,7 @@ The server reads pictures with `strata-vision` and the model's `mmproj` file ([E
 |---|---|
 | The engine stops with `pinned-memory-exhausted`. | Version 2026.12.2 avoids the usual cause, a double commit charge at the start ([EXP-0011](../research/EXP-0011-commit-double-charge.md)). If it still happens, the Windows commit limit is full: close programs and start again. |
 | The write speed is lower than usual. | Less free RAM at start means a smaller RAM copy. Close programs and start again. |
+| Free RAM falls to about 2.5 GiB during a request. | With `--kv-resident`, the engine's working set holds mapped pages of the model file ([EXP-0019](../research/EXP-0019-kv-in-ram.md)). Windows can drop them. If other programs need the RAM, close large programs, or remove `--kv-resident` (slower). |
 | The draft layer is not loaded at 256K. | Set `STRATA_MTP_KEEP=1` in the run config's `env`. |
 
 More limits are in [LIMITATIONS.md](LIMITATIONS.md).

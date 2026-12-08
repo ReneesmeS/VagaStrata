@@ -206,9 +206,10 @@ def main() -> int:
     ap.add_argument("--cooldown-c", type=float, default=55)
     ap.add_argument("--cooldown-max-s", type=float, default=180)
     ap.add_argument("--min-commit-gib", type=float, default=18)
-    ap.add_argument("--min-free-start-gib", type=float, default=21,
+    ap.add_argument("--min-free-start-gib", type=float, default=24,
                     help="free RAM before each session: a prompt reads the experts outside the RAM copy through the "
-                         "mapped model file, and free RAM falls by about their size")
+                         "mapped model file, and free RAM falls by about their size; with the K/V in RAM the lowest "
+                         "free RAM was 21.2 to 21.5 GiB below that at the start (EXP-0019)")
     ap.add_argument("--timeout", type=float, default=600, help="seconds for one request")
     ap.add_argument("--note", default="")
     a = ap.parse_args()

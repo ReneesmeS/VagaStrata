@@ -66,6 +66,8 @@ Use the term in the first column. Do not use the words in the last column.
 | expert | One routed feed-forward block of the MoE layer | |
 | expert cache | The expert slots in VRAM | GPU expert pool |
 | RAM copy | The experts in page-locked RAM (`--resident-experts`) | resident pool, arena |
+| KV cache | The keys and values that the attention layers keep for each token of the context | K/V (except in engine logs) |
+| KV streaming | The KV cache in page-locked RAM, with 20,480 cells of each attention layer in VRAM (`--kv-resident`) | |
 | n-gram table | `per_layer_token_embd` in shard 2 of the GGUF | PLE table, engram |
 | draft layer | The MTP layer that proposes tokens for speculative decoding | MTP sidecar, drafter |
 | adaptive tier | The engine part that moves often-used experts from the RAM copy into the expert cache (`--adapt-swaps`) | adaptive swaps (except in code) |

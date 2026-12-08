@@ -18,22 +18,25 @@ Test machine: RTX 5060 Laptop GPU 8 GB (sm_120), Intel Core Ultra 7 251HX, 32 GB
   and 0.98 GiB of RAM while it runs. While it is loaded (idle), the write speed is about 9% lower and the read speed
   about 3% lower ([EXP-0018](../research/EXP-0018-pictures-daily.md)); with `"elastic": true` it stops after
   `elastic_idle_s` seconds without a picture (60 s in the daily setup). The GPU reader needs 1.1 GiB of VRAM, which the 256K config does not
-  have free ([EXP-0014](../research/EXP-0014-pictures.md)). [V]
+  have free ([EXP-0014](../research/EXP-0014-pictures.md)). With the KV cache in RAM, the loaded reader's RAM comes from
+  the 2.3 to 3.0 GiB that stay free during a request ([EXP-0019](../research/EXP-0019-kv-in-ram.md)) [E]. [V]
 
 ## Build
 
 - **CUDA toolkit version.** Use CUDA 13.0.x. Do not use 13.2.0 or 13.2.1: upstream reports that they make wrong
-  code for sm_120. [C]
+  code for sm_120, and that 13.2.2 is correct. [C] CUDA 12.9 and 13.0 also make wrong code for one pattern: a byte
+  store of the bits of an FP16 value (upstream `d6712de45`). Our tree has it in two kernels that the run config of RUN.md does
+  not run; the port of the fix is in the [roadmap](ROADMAP.md). [V]
 - **Visual Studio.** CUDA 13.0 to 13.2 accept only Visual Studio 2022 (version 17). [V]
 
 ## Memory (8 GB VRAM, 32 GB RAM)
 
 - **RAM copy mode is necessary.** The default expert arena pins all experts (about 16 GiB) in RAM.
   Windows refuses that on a 32 GB machine. Use `--resident-experts`: it keeps a RAM copy of most experts and
-  always leaves 4 GiB of RAM free. [V]
+  leaves 4 GiB of RAM free after the copy at the start. [V]
 - **Conversation cache off.** Set `--conversation-cache-mib 0` for the server. The default cache takes up to
   8 GiB of RAM, and then Windows cannot page-lock the RAM copy. [V]
-- **Little free commit after a start.** A good start leaves only about 0.8 GiB of the Windows commit limit free.
+- **Little free commit after a start.** A good start leaves only 0.6 to 0.9 GiB of the Windows commit limit free.
   A program that needs much more memory during a session can then fail. Close large programs before a long
   session. [V]
 - **Page-locked memory (fixed in 2026.12.2).** Version 2026.12.1 stopped in 6 of 49 starts on 2026-12-04 with
@@ -41,28 +44,43 @@ Test machine: RTX 5060 Laptop GPU 8 GB (sm_120), Intel Core Ultra 7 251HX, 32 GB
   then charged a second time. The engine now allocates the copy first and registers it with the driver afterwards,
   when the free commit is short ([EXP-0011](../research/EXP-0011-commit-double-charge.md)). On this machine that is
   every start. A registered copy makes the read speed 2.6% lower (4K prompt); the write speed does not change. [V]
-- **The RAM copy is at most about 15 GiB (fixed: the start with much free RAM).** Windows charges page-locked memory to
-  a pool of shared GPU memory that all GPUs share: 18,311 MiB here, and the desktop on the integrated GPU uses about
-  1.4 GiB of it. The 2026.12.3 engine did not start with much free RAM: its whole RAM copy (16.14 GiB) filled the pool
-  ([EXP-0016](../research/EXP-0016-warm-benchmark-resolution.md)). The engine now sizes the copy to the pool's free
-  part minus 1 GiB, so the copy is at most about 15.0 GiB on this laptop, also with all programs closed
-  ([EXP-0017](../research/EXP-0017-shared-gpu-memory.md)). [V]
+- **The RAM copy is at most about 15 GiB, or 12.7 GiB with the KV cache in RAM (fixed: the start with much free RAM).**
+  Windows charges page-locked memory to a pool of shared GPU memory that all GPUs share: 18,311 MiB here, and the
+  desktop on the integrated GPU uses about 1.4 GiB of it. The 2026.12.3 engine did not start with much free RAM: its
+  whole RAM copy (16.14 GiB) filled the pool ([EXP-0016](../research/EXP-0016-warm-benchmark-resolution.md)). The engine
+  now sizes the copy to the pool's free part minus 1 GiB, so the copy is at most about 15.0 GiB on this laptop, also
+  with all programs closed ([EXP-0017](../research/EXP-0017-shared-gpu-memory.md)). With the KV cache in page-locked RAM
+  (`--kv-resident`), the pool also holds the KV cache, and the copy is at most about 12.7 GiB
+  ([EXP-0019](../research/EXP-0019-kv-in-ram.md)). [V]
+- **Less free RAM with the KV cache in RAM.** A prompt borrows about 1,300 expert slots for its buffers. After the
+  prompt, the engine fills them again from the model file, and the mapped pages stay in its working set until the refill
+  ends. `STRATA_FILE_RELEASE=1` then moves them to the standby list, where they count as free. The experts outside the
+  RAM copy also come from the mapping, and their pages stay. With 23 to 24 GiB free at the start, the lowest free RAM
+  during a request was 2.3 to 3.0 GiB (5.0 to 5.5 GiB with the KV cache in VRAM). Without `STRATA_FILE_RELEASE=1`, the
+  test tool stopped the server at 1.5 GiB. A larger `STRATA_RESIDENT_HEADROOM_GIB` does not help: the smaller RAM copy
+  only gives more mapped pages ([EXP-0019](../research/EXP-0019-kv-in-ram.md)). [V]
 - **Speed depends on free RAM.** With less free RAM, the RAM copy holds fewer experts, and the engine reads the
   rest from the SSD. Close large programs before a long session. Compare speeds only between runs with the same
   free RAM. [V]
-- **Long prompts in the test tools need about 19 GB of free RAM.** The test tools stop the server when free RAM falls
+- **The test tools need about 24 GB of free RAM at the start.** The test tools stop the server when free RAM falls
   below 1.5 GiB (AGENTS.md rule 8). A prompt reads the experts outside the RAM copy through the mapped model file,
-  and free RAM falls by up to their size [E]. On 2026-12-06, `vaga/server_check.py` with a 32K-token prompt stopped
-  at the limit with 17.0 and 17.9 GiB of free RAM at the start (also with `STRATA_RESIDENT_HEADROOM_GIB=5`), and
-  passed with 19.6 GiB (7 of 7 checks; the prompt read at 1,007 tok/s). A warm server with short prompts fell to
-  1.5 GiB with 19.9 GiB at the start, so `vaga/bench_warm.py` waits for 21 GiB. [V]
-- **Draft layer at 256K.** At 256K context with the int8 KV cache, only about 1.6 GiB of VRAM is free. The engine then
-  removes the draft layer. Set the environment variable `STRATA_MTP_KEEP=1` to keep it. [V]
-- **Small expert cache.** At 256K context, the expert cache in VRAM holds about 70 of the 10,240 experts.
-  Nearly all experts run on the CPU. [V]
-- **No KV growth or KV in RAM at 256K.** `--kv-grow` and `--kv-resident` do not fit 32 GB of RAM at 256K. [V]
+  and free RAM falls by up to their size [E]. With the KV cache in RAM, the lowest free RAM during a request was 21.2 to
+  21.5 GiB below the free RAM at the start, with 4K and 24K prompts ([EXP-0019](../research/EXP-0019-kv-in-ram.md)), so
+  `vaga/bench_warm.py` waits for 24 GiB. With the KV cache in VRAM, 19.6 GiB at the start was enough for a 32K-token
+  prompt in `vaga/server_check.py` (7 of 7 checks), and 17.0 and 17.9 GiB were not (2026-12-06). [V]
+- **Draft layer at 256K.** With the whole int8 KV cache in VRAM at 256K, only about 1.6 GiB of VRAM is free, and the
+  engine removes the draft layer. `STRATA_MTP_KEEP=1` keeps it. With the KV cache in RAM (`--kv-resident 20480`), about
+  3 GiB of VRAM is free for the expert cache and the draft layer. [V]
+- **The expert cache at 256K.** With the whole KV cache in VRAM, the expert cache holds about 70 of the 10,240 experts,
+  and nearly all experts run on the CPU. With the KV cache in RAM (`--kv-resident 20480`), it holds about 1,610 experts,
+  and 60 to 75% of the expert work of a written token hits it ([EXP-0019](../research/EXP-0019-kv-in-ram.md)). [V]
+- **No KV growth at 256K.** `--kv-grow` needs every expert in RAM, and the RAM copy mode does not have that. The KV
+  cache in RAM works: with `--kv-resident 20480`, the whole KV cache (2.58 GiB at 256K) is in page-locked RAM, and
+  20,480 cells of each QSA layer stay in VRAM. At 24K, 94% of the KV reads hit VRAM. The output does not change
+  ([EXP-0019](../research/EXP-0019-kv-in-ram.md)). [V]
 - **Context.** At 512K context, the int8 KV cache alone needs about 5.2 GiB (10,560 bytes for each token), so it
-  does not fit in 8 GB of VRAM. The `q4_0` KV cache needs about 2.8 GiB at 512K. We did not test it. [E]
+  does not fit in 8 GB of VRAM. The `q4_0` KV cache needs about 2.8 GiB at 512K. With `--kv-resident`, the 5.2 GiB go
+  to page-locked RAM, and the RAM copy is about 2.6 GiB smaller than at 256K. We did not test it. [E]
 
 ## Output
 
@@ -92,7 +110,9 @@ Test machine: RTX 5060 Laptop GPU 8 GB (sm_120), Intel Core Ultra 7 251HX, 32 GB
 - **Slow first token in a one-shot run.** A one-shot run builds the RAM copy at start (10 to 18 s).
   The server builds it one time. [V]
 - **Uniform expert profile.** The expert profile is uniform, not traced from real use.
-  The expert cache therefore does not know which experts are used most. [V]
+  The expert cache therefore does not know at the start which experts are used most. The adaptive tier learns them:
+  with the KV cache in RAM, the hit rate rose from about 60 to 75% in the first requests of a server, and the first
+  request after a start wrote about 20% slower than the later ones ([EXP-0019](../research/EXP-0019-kv-in-ram.md)). [V]
 - **Long prompts slow the write speed.** The write speed falls as the conversation gets long. [V]
 
 ## Code

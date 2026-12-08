@@ -10,8 +10,8 @@ The procedure for a review and a port is in [docs/UPSTREAM.md](../docs/UPSTREAM.
 |---|---|
 | Upstream | [Niko1221/Strata](https://github.com/Niko1221/Strata), MIT |
 | Last merge | v0.2.27 (commit 117c554a8, released 2026-12-04), merged in d7f8ddda2. The last merge (D-018). |
-| Newest release | v0.2.28 (commit e654c3151, 2026-12-05), reviewed on 2026-12-05 (below) |
-| Reviewed up to | `209be8e61` (upstream `main`, 2026-12-05), reviewed on 2026-12-06 (below) |
+| Newest release | v0.2.29 (commit 3f72fa282, 2026-12-08), reviewed on 2026-12-08 (below) |
+| Reviewed up to | `3f72fa282` (upstream `main` = v0.2.29, 2026-12-08), reviewed on 2026-12-08 (below) |
 | Engine version of the last merge | 0.1.74 |
 | Our changes on top | About 570 lines of code in 11 files, plus the Phase A removals (below) |
 
@@ -53,6 +53,42 @@ them are installer, app and `.strata` engine work. 3 can help here.
 | `643dd5419`, `4d2338ae0`, `07e17e759`, `8146b8298`, `6bad54c29`, `5ff2acdc5` | the `.strata` tiers and `strata-q4-lite`: pictures, drafts, sm_70 | reject | Not in our tree (Phase B1). |
 | `e1fa6a33b`, `8acaae625`, `f851376fc`, `b75e3b57a`, `ed0aa3f11` | Control, the installer and the CLI | reject | Not used here. |
 
+## Review of v0.2.29 (2026-12-08)
+
+v0.2.29 is upstream `main` (`3f72fa282`). It has 343 commits after `209be8e61`. 193 of them change the parts that we
+keep, and 174 change files that our tree has. Most of them are AMD (Strix Halo, RDNA), Mac, SYCL, app and installer
+work.
+
+The largest part is pull request #8211 by zacharyblasczyk, RubenTorney and cobra91: 106 commits of CUDA work (prompt
+reading, the DFlash2 drafter, verify windows of up to 64 tokens, batch slots, IQ1 and IQ2 experts). It holds #7812,
+#7813, #7861, #7879, #7916, #7951 and #8017 of our watch list. Upstream merged it in `67f6e846f`. Then upstream made
+each of its parts opt-in (`be0c00879`): with no switch set, each card takes the path of engine 0.1.75.1.
+`STRATA_NV8211=1` turns the parts on for each NVIDIA card. `STRATA_SM120_PERF=1` turns them on for the measured
+desktop cards (RTX PRO 6000, 5090, 5080), and `STRATA_SM120_UNMEASURED=1` adds the other 12.0 cards, as this laptop.
+Upstream measured the parts with all experts in VRAM [C]. The GPU kernel ports of v0.2.28 gave a few percent here
+([EXP-0015](EXP-0015-ports-0.2.28.md)). Thus a port of the whole bundle waits. A single part can come with its
+measurement.
+
+| Commit | Subject | Decision | Reason |
+|---|---|---|---|
+| `0645bcfe1` | Qwen's draft layer of 2026-12-07 for the GGUF builds | used ([EXP-0020](EXP-0020-draft-layer-1207.md)) | We take the new draft layer from Unsloth's updated shard 1, not through upstream's installer. |
+| `d6712de45` | ptxas makes wrong code for two byte stores of a Q8_0 scale (`F2I.U8.F16`) | port (small) | CUDA 12.9 and 13.0 are affected, and our tree has both places. They run only for a kept bf16 row (`--keep-canonical`, a layer split) and in the opt-in CPU-order path. The run config of docs/RUN.md does not use them [V]. |
+| `44ec2414d` | the sm_86 hang, the T=1 FMA drift of the hyper-connection kernels, the fill without a profile | watch | `7baaabbb1` takes the sum-of-squares part back for the default kernel, to keep the output of 0.1.75.1. The `rsqrtf` part also changes the output: it needs the yardstick. |
+| `eae0e2f63` | n-gram table: no `madvise` and no mutex for each row in the small-batch RAM gather | try | The n-gram table read at T=1. It applies to our tree. |
+| `188b6b1f0` | n-gram table: the read-ahead hints only for a locked table (#7930) | try | The n-gram table read. It applies to our tree. |
+| `1a8001cf7`, `7904b010e` | engine serve: a STOP right after a GEN line is not lost (#8275) | port | A fault of the server protocol. |
+| `2e2190a2e` | engine: a borrow whose donor is gone reads the prompt plainly (#7699) | port | A cache miss must not stop the engine. |
+| `a16119dac` | serve: a code fence right after `</think>` ends the thinking | port | Upstream measured empty answers with GSQ-RCO IQ3_XXS. Our server uses the same parser. |
+| `61aa7b809` | the draft layer at one stream: fused cluster pick and select (part of #8211) | try | The draft layer is on our critical path. Measure it here. |
+| `0bf690c8b` | serve: a prefix that the chat template does not render alone | reject | Only the Strata app sends `strata_prefix`. |
+| `97ef5ded8` | Qwen4 on Windows: keep VRAM and RAM free for the system (#8413) | reject | Launcher logic. Our run configs are written by hand. |
+| `e5e06725c` | DirectFile: open a path in the ANSI code page on Windows (#8132) | reject | Our paths are ASCII. |
+| `be5cfe651`, `aa611eaf7` | #7919 and its revert | reject | Together they change nothing. |
+| `8c9f9c0cf`, `d706f598a` | sm_120: a bit-plane output head behind the build option `STRATA_BW_Q4_BUILD` (off) | watch | No measurement on a laptop. |
+| `61c21fece`, `718e439e4` and others | the DFlash2 drafter for Qwen4 on CUDA | watch | It needs a drafter file of 0.8 GB and a large port. Two 8 GB laptops report 57 to 110 tok/s with it, on Linux and WSL2 [C]. |
+| `10fdb5b7d`, `a46d0d133`, `e9ac43b33`, `822a1feac` | IQ1_S, IQ1_M and IQ2 experts on CUDA | watch | Only for the GSQ-RCO files and other IQ1 or IQ2 files. |
+| The others | Strix Halo, RDNA, HIP, Metal, SYCL, the app, the installer, Control | reject | Not used here. |
+
 Our changes on top of upstream:
 
 | File | Why |
@@ -91,26 +127,32 @@ Status: `watch`, `try`, `ported`, `rejected`, `superseded`.
 | #7774 | Qwen4-35B-A3B support | closed, not merged | superseded | Upstream wrote its own Qwen4 engine. |
 | #7835 | QSA kernels follow the compiled shape | open (draft) | superseded | Upstream commit c1b6a2cb8 fixes the same fault. |
 | #8207 | Page-lock the RAM experts in 1 GiB pieces (Windows refuses one large `cudaHostAlloc`) | open | watch | The problem of [EXP-0011](EXP-0011-commit-double-charge.md). Driver-allocated pieces can keep the read speed that our registration costs (2.6%). |
-| #7812 | Batched 256/8 router on CUDA | open | try | Saves time in each verify window when CPU experts are the limit. |
+| #8693 | Qwen4 on 8 GB GPUs: AVX2 scales in registers, work stealing with L3 prefetch on P- and E-cores, reuse of prefetched n-gram rows | open | try | The CPU expert path of an RTX 4070 Laptop 8 GB with an i9-13900H: write +21% [C]. Its AVX2, pool and n-gram parts apply to our tree. |
+| #8456 | Windows: read the n-gram table through the OS file cache | open | try | 20.9 times less n-gram I/O for a 2K prompt (Xbox Ally X, BitLocker) [C]. Output the same. |
+| #8558 | Benchmark: RTX 5070 Laptop 8 GB, Windows 11, upstream 0.2.28, 64K context | open | reference | Write 23.5 tok/s (chat), read 1,240 tok/s (4K prompt) [C]. The engine kept 6.28 GiB of experts in RAM. |
+| #7812 | Batched 256/8 router on CUDA | closed, in upstream `main` as an opt-in part of #8211 | watch | Saves time in each verify window when CPU experts are the limit. |
 | #7786 | Draft layer with IQ4_NL experts | open | try | Can raise the draft acceptance. |
-| #7916 | +0.7 to 2.3% `q4_lite` sm_120 write speed | open | try (kernel part) | The defaults part (`STRATA_GRAPH_PRIO=1`, `STRATA_LFUSE_PAIR=0`) is in our build as switches: bit-exact, not slower ([EXP-0013](EXP-0013-upstream-switches.md)). The T=1..8 router kernel is not ported. |
-| #8017 | `STRATA_DF_PLE=1` default on sm_120 (CUDA 13) | open | used as a switch | In our build: bit-exact, not slower (EXP-0013). |
-| #7951 | Bit-exact Q8 hyper-connection kernels, +1.3 to 1.9% | open | try | GPU work per layer is on our critical path (the GPU and the CPU do not overlap). |
+| #7916 | +0.7 to 2.3% `q4_lite` sm_120 write speed | closed, part of #8211 (opt-in) | used as switches | The defaults part (`STRATA_GRAPH_PRIO=1`, `STRATA_LFUSE_PAIR=0`) is in our build as switches: bit-exact, not slower ([EXP-0013](EXP-0013-upstream-switches.md)). The T=1..8 router kernel is not ported. |
+| #8017 | `STRATA_DF_PLE=1` default on sm_120 (CUDA 13) | closed, part of #8211 (opt-in) | used as a switch | In our build: bit-exact, not slower (EXP-0013). |
+| #7951 | Bit-exact Q8 hyper-connection kernels, +1.3 to 1.9% | closed, part of #8211 (opt-in) | watch | GPU work per layer is on our critical path (the GPU and the CPU do not overlap). |
 | #7676 | Cap new CPU experts for each draft row | open | watch | Same limit as ours, but it changes the output. |
-| #7878 | cuBLAS BF16 for the n-gram table and the router | open | watch | Measured at batches of 16 or more. |
-| #7879 | QSA write attention, 64 slots in one launch | open | watch | Gains at batch 64, not at batch 1. |
-| #7841, #7838, #7834 | GDN, dense INT8 and HC kernel changes | open | watch | Measured on wide windows (T=32) on an RTX 5090. |
-| #7927, #7810 | DFlash2 drafter for Qwen4 | open | watch | Another drafter; compare with our draft layer later. |
-| #8285 | Elastic KV pools for the draft layer in `strata-q4-lite`: up to 496 MiB less VRAM at 256K | open | watch | For upstream's `.strata` engine. The idea can free VRAM at 256K in our engine too, where the engine removes the draft layer. |
-| #7896 | IQ2 formats for `q4_lite` on CUDA | open | watch | Only for IQ2 quants. |
-| #7813 | MXFP8 MoE prompt reading for K-quants | open | rejected | Our file is IQ4_XS, not a K-quant. |
+| #7878 | cuBLAS BF16 for the n-gram table and the router | closed, moved to issue #8454 | watch | Measured at batches of 16 or more. |
+| #7879 | QSA write attention, 64 slots in one launch | closed, part of #8211 (opt-in) | watch | Gains at batch 64, not at batch 1. |
+| #7841, #7838, #7834 | GDN, dense INT8 and HC kernel changes | closed | superseded | Parts of #8211 replace them. |
+| #7927, #7810 | DFlash2 drafter for Qwen4 | closed, part of #8211 (opt-in) | watch | Another drafter (0.8 GB file). Compare it with the draft layer of 2026-12-07 later. |
+| #8285 | Elastic KV pools for the draft layer in `strata-q4-lite`: up to 496 MiB less VRAM at 256K | open | watch | For upstream's `.strata` engine. With the KV cache in RAM ([EXP-0019](EXP-0019-kv-in-ram.md)), the draft layer here takes 324 MiB of VRAM. |
+| #7896 | IQ2 formats for `q4_lite` on CUDA | closed, part of #8211 | watch | Only for IQ2 quants. |
+| #4039 | Smaller prompt scratch for larger `--prefill auto` chunks | open | rejected | Its main part does nothing with the fused prompt experts of our file. |
+| #7813 | MXFP8 MoE prompt reading for K-quants | closed, part of #8211 (opt-in) | rejected | Our file is IQ4_XS, not a K-quant. |
 | #6089 | Expert cache shrink under WDDM | closed | rejected | The shrink does not occur on this laptop. |
 
 ## Other engines
 
 | Engine | Why we watch it | Last checked |
 |---|---|---|
-| [llama.cpp](https://github.com/ggml-org/llama.cpp) | The reference for correctness and the engine for other models. Local build b12974; latest b12995. | 2026-12-04 |
-| [ik_llama.cpp](https://github.com/ikawrakow/ik_llama.cpp) | Qwen4 with experts on the CPU, sparse QSA prompt reading. | 2026-12-04 |
-| RustingStrata | A Rust port of Strata. Compared in [EXP-0001](EXP-0001-engine-comparison.md). | 2026-12-04 |
-| PolyStrata | A fork of Strata with an engine for more model families. Source of ideas (expert placement). | 2026-12-04 |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp) | The reference for correctness and the engine for other models. Local build b12974; newest release b13071 (2026-12-08). #33682 (the sparse write path of a `q8_0` KV cache) is merged; its first tag is b13085, which has no release yet. Measure llama.cpp again on b13085 or later. | 2026-12-08 |
+| [ik_llama.cpp](https://github.com/ikawrakow/ik_llama.cpp) | Qwen4 with experts on the CPU, sparse QSA prompt reading. The Qwen4 draft layer (#3083) is merged. Its CUDA build on Windows fails now (#3117; the fix #3119 is open). | 2026-12-08 |
+| [RustingStrata](https://github.com/RustingStudio/RustingStrata) | A Rust port of Strata. Compared in [EXP-0001](EXP-0001-engine-comparison.md). Versions 1.5.0 to 1.7.0: work stealing and one dispatch for each layer in the CPU expert path. No Qwen4 numbers on an 8 GB card. | 2026-12-08 |
+| [PolyStrata](https://github.com/simplexai-labs/PolyStrata) | A fork of Strata with an engine for more model families. poly.10 to poly.12: AVX2 IQ4_XS and Q4_K kernels with the same output bits; normal thread priority for the CPU expert workers on Windows; 2-bit cold experts (`--cold-q2-lut`, changes the output). | 2026-12-08 |
+| [Strata8GB](https://github.com/arnavprabhu/Strata8GB) | A Strata fork for an RTX 4070 Laptop 8 GB with Linux. It keeps most of the KV cache in RAM (`--kv-resident 16384`) and has 2,028 expert slots at 256K [C]. The source of upstream #8693. | 2026-12-08 |
+| [qwen4-35b-flash2](https://github.com/zgsndzq/qwen4-35b-flash2) | A Strata fork on Windows 11 (RTX 4060 Laptop 8 GB, 32 GB): GSQ-RCO IQ3_XXS, `--kv-resident 8192`, `--expert-cache-per-layer`, 91.5 tok/s write at 128K [C]. | 2026-12-08 |

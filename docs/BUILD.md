@@ -30,6 +30,10 @@ This page tells you how to build the engine on Windows for an RTX 50 GPU.
 
 3. Find the engine at `build\vaga-q4_lite\vagastrata.exe`.
 
+The build folder also contains `strata.pdb`, the debug symbols that change a crash dump into source lines.
+The program contains only the file name of this PDB. Do not give the PDB to other persons: it contains the full
+source paths of the build machine.
+
 The script builds one shape for one GPU type: `vaga\build.cmd [shape] [cuda_arch]`.
 The picture reader is a separate program: `vaga\build_vision.cmd` builds `build\vaga-vision\bin\vagastrata-vision.exe`
 in about 30 seconds (see [RUN.md](RUN.md), section 7).

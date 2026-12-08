@@ -219,3 +219,14 @@ Format: number, date, decision, reason, result.
 - **Result:** Version 2026.12.4 is the last one under the old name. Rows of `research/data` keep the old program and
   label names.
 
+## D-020 (2026-12-08): The run config keeps the KV cache in page-locked RAM
+
+- **Decision:** The 256K run config of [RUN.md](RUN.md) keeps the KV cache in page-locked RAM (`--kv-resident 20480`, with
+  `STRATA_FILE_RELEASE=1`). Accept that the server keeps about 2.9 GiB less RAM free during a request.
+- **Reason:** With the whole int8 KV cache in VRAM, the expert cache holds 67 experts at 256K. With the KV cache in
+  RAM, it holds about 1,610, the server writes 13.8% faster and reads 33 to 68% faster, and the output for the KV
+  cache does not change ([EXP-0019](../research/EXP-0019-kv-in-ram.md)). A larger RAM headroom does not give back
+  the free RAM and costs the write gain.
+- **Result:** docs/RUN.md uses it, with the draft layer of 2026-12-07 and `--spec 3`
+  ([EXP-0020](../research/EXP-0020-draft-layer-1207.md)). The test tools need about 24 GB of free RAM at the start
+  (AGENTS.md rule 8). The engine work that keeps more RAM free is in the [roadmap](ROADMAP.md).

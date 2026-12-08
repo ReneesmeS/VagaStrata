@@ -6,6 +6,55 @@ Each version names its upstream base and the upstream commits that it ports (dec
 
 ## [Unreleased]
 
+## [2026.12.6] - 2026-12-08
+
+Upstream base: v0.2.27 (117c554a8) with the nine ports of 2026.12.4; the engine code is that of 2026.12.5, and the
+Release program stores only the file name of its PDB. The run config of docs/RUN.md keeps the KV cache in page-locked
+RAM and uses Qwen's draft layer of 2026-12-07: write 61.7 against 51.1 tok/s and read 1,545 against 1,151 tok/s with
+a 4,139-token prompt (EXP-0019, EXP-0020).
+
+### Added
+
+- research/EXP-0019: the KV cache in page-locked RAM at 256K (`--kv-resident 20480`). The expert cache grows from 67 to
+  about 1,610 slots, and its hit rate from 7 to 14% to 60 to 75%. With `STRATA_FILE_RELEASE=1`, the server writes
+  13.8% faster and reads 32.7% faster (4K prompts), and reads 68% faster at 24K. KV streaming does not change the
+  output. The server keeps 2.9 GiB less RAM free during a request. A larger RAM headroom
+  (`STRATA_RESIDENT_HEADROOM_GIB=7`) does not keep more RAM free and costs the write gain.
+- research/EXP-0020: Qwen's draft layer of 2026-12-07. Shard 1 has the new draft layer (Unsloth's
+  `MTP/graft_mtp.py`, 0.59 GB patched in place with SHA-256 checks; research/models.md), and `<pack>/mtp-rt-1207` is
+  its runtime. With `--spec 3`, it writes 8.2% faster than the old draft layer with `--spec 2` (95% range −2.2 to
+  +18.7%).
+- research/upstream.md: the review of upstream v0.2.29 (reviewed up to `3f72fa282`), the watch list and the other
+  engines (llama.cpp, ik_llama.cpp, PolyStrata, RustingStrata, two Strata forks for 8 GB laptops).
+  research/papers.md: the scan of 2026-12-08, with a new section for the CPU expert kernels.
+
+### Changed
+
+- docs/RUN.md: the example run config keeps the KV cache in RAM (`--kv-resident 20480`, `STRATA_FILE_RELEASE=1`), with
+  the cost in free RAM, and uses the draft layer of 2026-12-07 with `--spec 3` (how to update an older shard 1).
+  README.md: the speed of this setup (write 61.7, read 1,545 tok/s with a 4K prompt; read 2,011 tok/s at 24K).
+  docs/LIMITATIONS.md: the expert cache, the draft layer, the RAM copy and the free RAM with the KV cache in RAM.
+  docs/DECISIONS.md: D-020, the run config keeps the KV cache in page-locked RAM.
+- docs/ROADMAP.md: the CPU expert pool already splits the rows of each expert into tasks (`run_split`); the old
+  hypothesis "one whole expert is one job" was wrong. Now item 1 names the changes with the same output bits from
+  upstream #8693, llama.cpp #33343 and #23309, and ik_llama.cpp #3095. Next: the free RAM with the KV cache in RAM,
+  `--expert-cache-per-layer`, the ports from v0.2.29, and llama.cpp b13085 or later as the new reference. Later:
+  the GSQ-RCO files and the DFlash2 drafter.
+- `vaga/bench_warm.py` waits for 24 GiB of free RAM before a session (was 21 GiB): with the KV cache in RAM, the
+  lowest free RAM during a request is 21.2 to 21.5 GiB below that at the start. AGENTS.md rule 8 asks for about
+  24 GB of free RAM before a run.
+- Docs review after EXP-0019 and EXP-0020: docs/RUN.md (24 GB of free RAM at the start, a problem row for low free
+  RAM), docs/BENCHMARK.md (the free RAM, the copy limit, a comparison in three parts, a check that a change keeps
+  the output), docs/LIMITATIONS.md (the CUDA 12.9 and 13.0 byte-store fault, the test tools, the first request after
+  a start, 512K with the KV cache in RAM), README.md, and docs/STYLE.md (the terms "KV cache" and "KV streaming").
+
+### Fixed
+
+- The Release build wrote the full path of `strata.pdb` into `vagastrata.exe`. This path contains the build folder,
+  which can contain the user name. Now the program contains only the file name (`/PDBALTPATH:%_PDB%` in
+  `engine/CMakeLists.txt`). The instructions and the CUDA code do not change: only 354 references to read-only data
+  change, because that data moves by 64 bytes (56 bytes for 4 references) [V] (2026-12-06).
+
 ## [2026.12.5] - 2026-12-06
 
 The first public version, and the first under the name VagaStrata. Upstream base: v0.2.27 (117c554a8) with the nine

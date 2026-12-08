@@ -49,7 +49,8 @@ Run the commands from the repository folder. The Python environment is `.venv` (
 6. **Measure before you claim.** Give each number with its hardware, settings and date. Mark the claims of others
    **[C]** and estimates **[E]**.
 7. **A switch for an experiment has a time limit** of about two weeks (decision D-009). Name it in the experiment file.
-8. **Protect the test machine.** Run one engine at a time. Before a run, make sure that about 19 GB of RAM is free.
+8. **Protect the test machine.** Run one engine at a time. Before a run, make sure that about 24 GB of RAM is free
+   (with the KV cache in RAM, the lowest free RAM is about 21 GiB below that at the start; EXP-0019).
    `vaga/bench.py` stops the engine when free RAM falls below 1.5 GiB.
 9. **Do not change the daily setup outside the repository** (run configs, launchers) without the agreement of the
    person who uses the machine.

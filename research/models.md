@@ -7,11 +7,13 @@ This page lists the model files that we use with this fork. Each file is downloa
 
 | Model | File | Bytes | SHA-256 | Source | Used by | Since |
 |---|---|---:|---|---|---|---|
-| Qwen4-35B-A3B UD-IQ4_XS | `Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf` (the model) | 20,516,282,464 | `513d029c8c267ee07c9d6742dd9958629bb73d4046604524ce3a6734b813120c` | `unsloth/Qwen4-35B-A3B-GGUF` at revision `85a51187d937` | VagaStrata, llama.cpp | 2026-12-04 |
+| Qwen4-35B-A3B UD-IQ4_XS | `Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf` (the model) | 20,516,282,464 | `9ac1d6d207656af457571f7acd06896f0af1a71c40cd14ea1c99d2c1d2bd1832` | `unsloth/Qwen4-35B-A3B-GGUF` at revision `9bf175881f72` (the draft layer of 2026-12-07; until 2026-12-08: revision `85a51187d937`, SHA-256 `513d029c...120c`) | VagaStrata, llama.cpp | 2026-12-04 |
 | Qwen4-35B-A3B UD-IQ4_XS | `Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf` (the n-gram table) | 11,520,258,240 | `419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4` | same | VagaStrata, llama.cpp | 2026-12-04 |
 | Qwen4-35B-A3B picture encoder | `mmproj-F16.gguf` (vision tower and projector, `qwen3vl_merger`) | 899,283,200 | `3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6` | same, revision `85a51187d937` | `strata-vision` ([EXP-0014](EXP-0014-pictures.md)) | 2026-12-05 |
 
 Shard 2 is the same file for all Unsloth quants of Qwen4-35B-A3B. A second quant needs only its shard 1.
+
+On 2026-12-08, Unsloth's `MTP/graft_mtp.py` brought shard 1 to revision `9bf175881f72` in place. It read only the draft layer (`blk.40`, 0.59 GB) from Hugging Face, checked the SHA-256 of the old and the new file, and wrote only that range. The other tensors did not change ([EXP-0020](EXP-0020-draft-layer-1207.md)).
 
 ## Files made on this machine
 
@@ -20,7 +22,8 @@ These files come from shard 1. A new build can usually read them. Make them agai
 | File | Size | Made with |
 |---|---|---|
 | Pack index (`<pack>/`) | about 0.8 GB | `terminal/tools/iq_pack.py --skip-experts --compat-bf16` |
-| Draft layer (`<pack>/mtp-rt`) | about 0.3 GB | `terminal/tools/mtp_rt_q4.py` |
+| Draft layer of 2026-12-04 (`<pack>/mtp-rt`) | about 0.3 GB | `terminal/tools/mtp_rt_q4.py` |
+| Draft layer of 2026-12-07 (`<pack>/mtp-rt-1207`) | about 0.3 GB | `terminal/tools/mtp_rt_q4.py` on shard 1 at revision `9bf175881f72` |
 | Expert profile (`<pack>/expert-profile*.bin`) | under 1 MB | `terminal/tools/make_profile.py --no-base --n-layer 40 --n-expert 256` |
 | Traced expert profile (`<pack>/expert-profile-traced.bin`) | 80 KB | 14 prompts of `tools/bench/profile_corpus.json` ([EXP-0009](EXP-0009-expert-profile.md)); not in the daily config |
 

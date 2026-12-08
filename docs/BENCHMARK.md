@@ -66,11 +66,12 @@ Use this procedure for a change of a few percent. Each run of `bench_ab.py` star
 each setup, its 95% range of the write-speed change was 14 to 45 percentage points wide (EXP-0011, EXP-0013,
 EXP-0015).
 
-1. Stop all other model servers. Close large programs: each session needs about 21 GiB of free RAM at its start
+1. Stop all other model servers. Close large programs: each session needs about 24 GiB of free RAM at its start
    (see "Free RAM" below).
 2. Run the comparison. Write the paths with `/`. Set the same RAM copy for both setups, so that the result does not
    depend on the free RAM: the size of the copy changes the write speed much (1.04 GiB more gave +19%,
-   [EXP-0017](../research/EXP-0017-shared-gpu-memory.md)):
+   [EXP-0017](../research/EXP-0017-shared-gpu-memory.md)). With the KV cache in RAM (`--kv-resident`), the shared GPU
+   memory limits the copy to about 12.7 GiB: then use a budget of 12 or less.
 
    ```bat
    .venv\Scripts\python.exe vaga\bench_warm.py --a "--config <config A> --label <A> --set-arg=--resident-budget-gib=14" --b "--config <config B> --label <B> --set-arg=--resident-budget-gib=14"
@@ -79,6 +80,9 @@ EXP-0015).
    The options of a setup are those of `bench.py`: `--exe`, `--commit`, `--drop-arg`, `--set-arg` and `--env`.
    To measure the daily config as it is, leave the budget out in both setups, and start them with the same free RAM.
 3. To make the table again later: `.venv\Scripts\python.exe vaga\bench_warm.py --compare <A> <B>`.
+4. To run the comparison in three parts, use `--sessions 1` three times, and swap A and B in the second part. The
+   sessions are then in the order A, B, B, A, A, B, and `--compare` joins the sessions of each label
+   ([EXP-0020](../research/EXP-0020-draft-layer-1207.md)).
 
 What the script does:
 
@@ -97,14 +101,16 @@ read-speed change of about 2.5% or more. For the write speed it is not more prec
 speed falls about 7% from the first to the last request of a session.
 
 Free RAM: a prompt reads the experts outside the RAM copy through the mapped model file, and free RAM falls by up to
-their size [E]. In a warm session with 19.9 GiB of free RAM at the start, free RAM fell to 1.5 GiB, the limit of the
-RAM guard (2026-12-06). The script therefore waits for 21 GiB of free RAM before each session
-(`--min-free-start-gib`), and stops when free RAM stays lower.
+their size [E]. With the KV cache in VRAM, free RAM fell to the 1.5 GiB limit of the RAM guard in a session with 19.9
+GiB at the start (2026-12-06). With the KV cache in RAM, the lowest free RAM was 21.2 to 21.5 GiB below that at the
+start ([EXP-0019](../research/EXP-0019-kv-in-ram.md)). The script therefore waits for 24 GiB of free RAM before each
+session (`--min-free-start-gib`), and stops when free RAM stays lower.
 
 ## Read the results
 
-- **Free RAM.** The RAM copy holds as many experts as fit in free RAM minus 4 GiB. Compare only runs with about
-  the same free RAM at start (`ram_available_gib_at_start`).
+- **Free RAM.** The RAM copy holds as many experts as fit in free RAM minus 4 GiB, and at most what the shared GPU
+  memory allows (about 15 GiB with the KV cache in VRAM, 12.7 GiB with the KV cache in RAM). Compare only runs with
+  about the same free RAM at start (`ram_available_gib_at_start`).
 - **95% range.** A range that contains 0% shows no clear change. With 3 runs or sessions of each setup, the range
   is wide. An A/A comparison (the same setup as A and B) shows the resolution of a method.
 - **Draft acceptance.** With the draft layer, the speed depends on how many drafts the model accepts
@@ -116,6 +122,17 @@ RAM guard (2026-12-06). The script therefore waits for 21 GiB of free RAM before
   tokens are therefore not a check between VagaStrata builds, unless both runs use `--adapt-swaps 0` and no drafts.
 
 ## Check the output
+
+A change that must not alter the output (for example, where the KV cache is kept): run `vaga/bench.py` for both setups
+with a fixed setup, and compare the `output_sha1` of each prompt length. The fixed setup has no drafts, no
+adaptive tier, no PCIe share, the same expert cache and no CPU share in prompt reading
+([EXP-0019](../research/EXP-0019-kv-in-ram.md)):
+
+```bat
+.venv\Scripts\python.exe vaga\bench.py --config <run config> --label <label> --prompt-tokens 4096 --drop-arg=--mtp --set-arg=--suffix-draft=0 --set-arg=--adapt-swaps=0 --set-arg=--pcie-frac=0 --set-arg=--expert-cache=64 --env STRATA_PREFILL_CPU_SHARE=0
+```
+
+Keep `--spec`: a native pack needs it, also without drafts.
 
 `vaga/quality_check.py --a <config A> --b <config B, the reference> --label <name>` does this check on 8 chat
 prompts: it starts the two engines one after the other, finds the first different token of each answer, and tests
