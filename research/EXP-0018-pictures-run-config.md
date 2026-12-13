@@ -1,8 +1,8 @@
-# EXP-0018: Pictures in the daily setup
+# EXP-0018: Pictures in the run config
 
 - **Date:** 2026-12-06
-- **Status:** done: both daily run configs read pictures (the elastic CPU reader, 60 s idle time)
-- **Question:** Does the daily server read pictures after the port of the upstream reader fix, and what does the
+- **Status:** done: the 256K and the 128K run config read pictures (the elastic CPU reader, 60 s idle time)
+- **Question:** Does the server read pictures after the port of the upstream reader fix, and what does the
   loaded picture reader cost?
 - **Result:** Yes. The answers are correct, a picture takes 4.6 to 6.6 s when the reader must start and 1.4 s from
   the cache, and a reader that cannot start no longer stops anything. While the reader is loaded (idle), the write
@@ -13,7 +13,7 @@
 
 - VagaStrata `762d782eb` with the ports `f9f5e3599` and `ab98cf3af` (upstream, Niko1221). RTX 5060 Laptop GPU 8 GB,
   Intel Core Ultra 7 251HX, 32 GB DDR5-5600, Windows 11. Qwen4-35B-A3B UD-IQ4_XS with `mmproj-F16.gguf`.
-- The daily 256K run config with a `vision` section: the CPU reader (`"gpu": false`), `"elastic": true`. Free RAM at
+- The 256K run config with a `vision` section: the CPU reader (`"gpu": false`), `"elastic": true`. Free RAM at
   the start: 22.7 to 23.0 GiB (large programs closed).
 - Pictures: the test picture of [EXP-0014](EXP-0014-pictures.md), and `shapes.png`, `code4217.png` and `big1024.png`
   of `terminal/tools/qwen35/pictures`.
@@ -62,15 +62,15 @@ it was not running. The order cancels a steady drift (heat).
 
 ## Conclusion
 
-- Pictures work in the daily setup with the elastic CPU reader, and a reader fault cannot stop the engine.
+- Pictures work in the run config with the elastic CPU reader, and a reader fault cannot stop the engine.
 - With `"elastic": true`, the reader costs nothing until the first picture. After a picture, it costs about 9% of the
   write speed until it stops (`elastic_idle_s` without a picture, 120 s in RUN.md). A shorter idle time makes this
   window shorter; each restart costs about 2.3 s on the next picture.
 
-**The daily setup** (chosen on 2026-12-06): both daily run configs (256K and 128K) have the `vision` section with the
-CPU reader, `"elastic": true` and `"elastic_idle_s": 60` (the 120 s of the first test made the 9% window two minutes
-long). Check with a copy of each config: the test picture gave a correct answer in 6.9 s (256K) and 5.9 s (128K), the
-reader start included, and the reader stopped by itself about 60 s after the picture.
+**The run config** (2026-12-06): the 256K and the 128K run config have the `vision` section with the CPU reader,
+`"elastic": true` and `"elastic_idle_s": 60` (the 120 s of the first test made the 9% window two minutes long). With
+each of them, the test picture gave a correct answer in 6.9 s (256K) and 5.9 s (128K), the reader start included, and
+the reader stopped by itself about 60 s after the picture.
 
 ## Next step
 

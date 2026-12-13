@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-05
 - **Status:** done
-- **Question:** Do the useful commits of upstream v0.2.28 (decision D-018) make the daily setup faster, without a loss
+- **Question:** Do the useful commits of upstream v0.2.28 (decision D-018) make the run config faster, without a loss
   of quality?
 - **Result:** Yes for the output, a small gain at most for the speed. The decode path is bit-identical. The new
   prompt path agrees better with the decode path (mean KL 0.016 against 0.034). Write speed +7.9% and read speed
@@ -31,7 +31,7 @@ Together: 7 files, +253 and −19 lines. The engine built in 88 s (4 CUDA files 
 
 - RTX 5060 Laptop GPU 8 GB, Intel Core Ultra 7 251HX, 32 GB DDR5-5600, Windows 11. Qwen4-35B-A3B UD-IQ4_XS.
 - A: VagaStrata 2026.12.2 (the copy `strata-2026.12.2.exe`). B: the same with the seven ports.
-- The daily 256K run config, with the three switches of [EXP-0013](EXP-0013-upstream-switches.md).
+- The 256K run config, with the three switches of [EXP-0013](EXP-0013-upstream-switches.md).
 
 ## Results [V]
 
@@ -63,7 +63,7 @@ run of A was cold). [E] The prompt kernels give no measurable read speed here: o
 experts that it streams over PCIe, not by the kernels, which upstream measured on an RTX 5090 with all experts in VRAM.
 
 **The server:** the new test of `2bdd134a2` and all Qwen4 server tests pass (81 tests). `vaga/server_check.py
---needle-tokens 32000` with the daily config and a `vision` section ([EXP-0014](EXP-0014-pictures.md)): 7 of 7
+--needle-tokens 32000` with the run config and a `vision` section ([EXP-0014](EXP-0014-pictures.md)): 7 of 7
 checks passed; the 31,263-token prompt read at 1,121 tok/s (1,127 to 1,131 tok/s before, EXP-0011 and EXP-0013; this
 run had `STRATA_RESIDENT_HEADROOM_GIB=5`, so a RAM copy 1 GiB smaller); the next turn took 1.0 s. The test picture
 gave a correct answer (both texts, the shapes and their colors); the CPU reader started in 2.5 s with it.

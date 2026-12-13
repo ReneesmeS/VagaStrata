@@ -5,7 +5,7 @@
 - **Question:** Does an expert profile from traced routing make VagaStrata faster than the uniform profile?
 - **Hypothesis:** The RAM copy holds about 92% of the experts. With a real profile, the 8% on the SSD are the least
   used ones, and the GPU cache holds the most used ones.
-- **Result:** No. Write speed +2% (within the noise), read speed -11%. The daily config keeps the uniform profile.
+- **Result:** No. Write speed +2% (within the noise), read speed -11%. The run config keeps the uniform profile.
 
 ## Setup
 
@@ -14,7 +14,7 @@
   `tools/bench/profile_corpus.json` (code 4, maths 2, reasoning, chat 2, creative, science, tool use, summary,
   Chinese), 256K context without the draft layer. The traces hold the routing of the generated text only.
 - **Profile:** `terminal/tools/make_profile.py --no-base --n-layer 40 --n-expert 256` (`expert-profile-traced.bin`).
-- **Comparison:** `vaga/bench_ab.py`, the daily run config (256K, int8 KV cache, draft layer on), uniform (A)
+- **Comparison:** `vaga/bench_ab.py`, the run config (256K, int8 KV cache, draft layer on), uniform (A)
   against traced (B), order A, B, B, A, A, B, 4,096-token prompt.
 
 ## Results [V]

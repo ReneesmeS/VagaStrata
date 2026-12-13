@@ -16,8 +16,8 @@ Test machine: RTX 5060 Laptop GPU 8 GB (sm_120), Intel Core Ultra 7 251HX, 32 GB
 - **Pictures cost RAM and speed while the reader runs.** The CPU picture reader (`vagastrata-vision.exe`) works with this
   model: 4.6 to 6.6 s for a picture when the reader must start, 1.4 s from the cache, about 300 tokens of context,
   and 0.98 GiB of RAM while it runs. While it is loaded (idle), the write speed is about 9% lower and the read speed
-  about 3% lower ([EXP-0018](../research/EXP-0018-pictures-daily.md)); with `"elastic": true` it stops after
-  `elastic_idle_s` seconds without a picture (60 s in the daily setup). The GPU reader needs 1.1 GiB of VRAM, which the 256K config does not
+  about 3% lower ([EXP-0018](../research/EXP-0018-pictures-run-config.md)); with `"elastic": true` it stops after
+  `elastic_idle_s` seconds without a picture (60 s in [RUN.md](RUN.md)). The GPU reader needs 1.1 GiB of VRAM, which the 256K config does not
   have free ([EXP-0014](../research/EXP-0014-pictures.md)). With the KV cache in RAM, the loaded reader's RAM comes from
   the 2.3 to 3.0 GiB that stay free during a request ([EXP-0019](../research/EXP-0019-kv-in-ram.md)) [E]. [V]
 
@@ -31,9 +31,13 @@ Test machine: RTX 5060 Laptop GPU 8 GB (sm_120), Intel Core Ultra 7 251HX, 32 GB
 
 ## Memory (8 GB VRAM, 32 GB RAM)
 
-- **RAM copy mode is necessary.** The default expert arena pins all experts (about 16 GiB) in RAM.
-  Windows refuses that on a 32 GB machine. Use `--resident-experts`: it keeps a RAM copy of most experts and
-  leaves 4 GiB of RAM free after the copy at the start. [V]
+- **Do not page-lock all experts.** The default expert arena page-locks all experts (about 16 GiB) in RAM.
+  Windows refuses that on a 32 GB machine. Two modes work: the RAM copy (`--resident-experts`: a page-locked copy of
+  most experts, 4 GiB of RAM free after the copy at the start), and the arena with a pin cap (`STRATA_ARENA_PIN_GIB=12`
+  with `STRATA_PIN_BY_NEED=1`: all experts in RAM, at most 12 GiB page-locked, the rest locked in the working set). On
+  the warm server at 256K the arena wrote 18.1% faster and read 30.2% faster, with a little more free RAM
+  ([EXP-0021](../research/EXP-0021-cpu-expert-path-profile.md)). The arena needs about 24 GB of free RAM at the start;
+  with `--ram-keep-gib 3`, the engine uses it only if 3 GiB stay free, else it falls back to a RAM copy after 20 s. [V]
 - **Conversation cache off.** Set `--conversation-cache-mib 0` for the server. The default cache takes up to
   8 GiB of RAM, and then Windows cannot page-lock the RAM copy. [V]
 - **Little free commit after a start.** A good start leaves only 0.6 to 0.9 GiB of the Windows commit limit free.
@@ -62,6 +66,13 @@ Test machine: RTX 5060 Laptop GPU 8 GB (sm_120), Intel Core Ultra 7 251HX, 32 GB
 - **Speed depends on free RAM.** With less free RAM, the RAM copy holds fewer experts, and the engine reads the
   rest from the SSD. Close large programs before a long session. Compare speeds only between runs with the same
   free RAM. [V]
+- **The read mode of the experts outside the RAM copy depends on the free RAM at the start.** After the RAM copy is
+  built, the engine reads the experts outside it through the file cache only if the free RAM is at least 4 GiB more
+  than their size (3.6 GiB with the KV cache in RAM). Else it reads them directly from the SSD, and the host thread
+  reads alone while the pool waits: 6.6 instead of 1.3 ms for each verify window, a 4 ms slower window and a 17%
+  slower prompt read in one run each ([EXP-0021](../research/EXP-0021-cpu-expert-path-profile.md)). The 256K run
+  config with about 24 GiB free at the start is near this limit [E]. `STRATA_UNBUFFERED_LOAD=0` forces the file cache.
+  The expert arena (above) reads no experts from the file during decode. [V]
 - **The test tools need about 24 GB of free RAM at the start.** The test tools stop the server when free RAM falls
   below 1.5 GiB (AGENTS.md rule 8). A prompt reads the experts outside the RAM copy through the mapped model file,
   and free RAM falls by up to their size [E]. With the KV cache in RAM, the lowest free RAM during a request was 21.2 to
@@ -94,7 +105,9 @@ Test machine: RTX 5060 Laptop GPU 8 GB (sm_120), Intel Core Ultra 7 251HX, 32 GB
     measures this share in the first request ([EXP-0011](../research/EXP-0011-commit-double-charge.md)).
 
   With `--adapt-swaps 0`, without drafts and with a fixed `--pcie-frac`, the answers are bit-identical. Prompt reuse does not change them.
-  The daily setup accepts this (decision [D-015](DECISIONS.md)).
+  With `--pcie-frac 0` (no PCIe share), eight one-shot runs of one prompt gave the same output, also with drafts and
+  the adaptive tier ([EXP-0021](../research/EXP-0021-cpu-expert-path-profile.md)).
+  The run config of [RUN.md](RUN.md) accepts this (decision [D-015](DECISIONS.md)).
   One-shot runs also differ, through the measured CPU share of prompt reading (`STRATA_PREFILL_CPU_SHARE=0` fixes
   it). llama.cpp repeats its answers exactly. [V]
 - **The output depends on the code path.** Paths that should give the same numbers differ by a mean KL of about
@@ -114,6 +127,14 @@ Test machine: RTX 5060 Laptop GPU 8 GB (sm_120), Intel Core Ultra 7 251HX, 32 GB
   with the KV cache in RAM, the hit rate rose from about 60 to 75% in the first requests of a server, and the first
   request after a start wrote about 20% slower than the later ones ([EXP-0019](../research/EXP-0019-kv-in-ram.md)). [V]
 - **Long prompts slow the write speed.** The write speed falls as the conversation gets long. [V]
+- **The CPU expert rows wait for RAM latency.** The hardware prefetcher stops at each 4 KiB page, and the default
+  build requests no weights ahead (`STRATA_ROW_PF` is 0). The rows phase of the CPU pool then reads 27 to 32 GB/s;
+  with `STRATA_ROW_PF=4096`, 40 to 47 GB/s, with the same output bits. A faster pool also needs a smaller PCIe share:
+  else the GPU waits for the PCIe stream ([EXP-0021](../research/EXP-0021-cpu-expert-path-profile.md)). The run config
+  of [RUN.md](RUN.md) sets it (decision D-021); the engine's default is still 0. [V]
+- **E-cores make the CPU expert pool slower.** On Windows on this laptop, 12 E-core workers or 17 workers on all cores
+  read 19 to 20 GB/s in the rows phase, against 40 GB/s for the five P-core workers and the host. Keep
+  `--pool-affinity p-cores` (EXP-0021). [V]
 
 ## Code
 

@@ -3,7 +3,7 @@
 - **Date:** 2026-12-04
 - **Status:** done
 - **Question:** Why does a start sometimes stop with `pinned-memory-exhausted`, and can the engine avoid it without
-  a slower or different daily setup?
+  a slower or different run config?
 - **Hypothesis:** A refused page-locked allocation of the RAM copy keeps its commit charge
   ([EXP-0010](EXP-0010-quality-gate.md), "Start failures"). If the engine allocates the copy first and page-locks it
   afterwards, the commit is never charged twice.
@@ -17,7 +17,7 @@
 - RTX 5060 Laptop GPU 8 GB, Intel Core Ultra 7 251HX, 32 GB DDR5-5600, Windows 11. Qwen4-35B-A3B UD-IQ4_XS.
 - Free commit at idle: 19.3 to 19.7 GiB of a 35.5 GiB limit (an automatic page file of 4.2 GB). Free RAM: about
   21 GiB.
-- The daily 256K run config, not changed (RAM copy of 14 to 15.3 GiB, the draft layer on).
+- The 256K run config, not changed (RAM copy of 14 to 15.3 GiB, the draft layer on).
 
 ## The fault [V]
 
@@ -50,20 +50,20 @@
 
 | Run | Copy | Registered | Start |
 |---|---:|---:|---|
-| Daily config, server (`repeat_check.py`) | 14.45 GiB | 14.45 GiB | ok |
+| The run config, server (`repeat_check.py`) | 14.45 GiB | 14.45 GiB | ok |
 | Repeat checks with page-locking, 3 servers | 14.00 GiB | 14.00 GiB | 3 of 3 ok |
 | Benchmark runs (below), one-shot | 15.15 to 15.17 GiB | the same | 3 of 3 ok |
-| Daily config, server, two more starts (one is the server check below) | 15.13 GiB | 15.13 GiB | 2 of 2 ok |
+| The run config, server, two more starts (one is the server check below) | 15.13 GiB | 15.13 GiB | 2 of 2 ok |
 
 After the start, 0.8 GiB of commit was left of a 41.1 GiB limit, as after a good start of the old engine
 (0.8 GiB of 41.0 GiB).
 
-**Output.** Settings: the daily config without the draft layer, `--resident-budget-gib 14`, `--adapt-swaps 0`,
+**Output.** Settings: the run config without the draft layer, `--resident-budget-gib 14`, `--adapt-swaps 0`,
 `--suffix-draft 0`, `--pcie-frac 0`, `STRATA_PREFILL_CPU_SHARE=0`; the trivia prompt, 2 requests, 32 tokens
 (`vaga/repeat_check.py`, labels `exp11-same-output-no-pcie-*`). The old engine (page-locked by `cudaHostAlloc`) and
 the new engine (registered) gave bit-identical tokens and log probabilities in both requests.
 
-**Speed.** `vaga/bench_ab.py`, the daily config, order A, B, B, A, A, B, a 4,096-token prompt and 128 tokens, each
+**Speed.** `vaga/bench_ab.py`, the run config, order A, B, B, A, A, B, a 4,096-token prompt and 128 tokens, each
 run from 55 C or cooler. A: the old engine (`--exe` of the kept copy); B: the changed engine. In all 6 runs the copy
 was page-locked: by `cudaHostAlloc` in A, by registration in B. Raw data: [`data/bench.jsonl`](data/bench.jsonl),
 labels `exp11-old-2026.12.1` and `exp11-new-register`.
@@ -81,7 +81,7 @@ labels `exp11-old-2026.12.1` and `exp11-new-register`.
 - Read speed (medians): 767.8 (old) and 748.1 (new) tok/s, **−2.6%**. The ranges do not overlap. [E] The prompt path
   copies about 17 GB of experts from the RAM copy to the GPU for this prompt. A registered copy has 4 KiB pages that
   the driver did not choose, and these copies are then a little slower.
-- **Server check** (`vaga/server_check.py --needle-tokens 32000`, the daily config, the changed engine): 7 of 7
+- **Server check** (`vaga/server_check.py --needle-tokens 32000`, the run config, the changed engine): 7 of 7
   checks passed. Long prompt: 31,263 tokens at 1,127 tok/s; next turn from the prompt cache: 1.1 s.
 
 ## A third adaptive part: the PCIe share [V]

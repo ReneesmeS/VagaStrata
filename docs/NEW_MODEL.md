@@ -69,4 +69,4 @@ other file, so the files come back from upstream v0.2.27, our base, which has ea
    `llama-perplexity`.
 3. Write an experiment file in [research/](../research/README.md).
 4. Add the model to [research/models.md](../research/models.md).
-5. If the model becomes a daily model, write a decision in [DECISIONS.md](DECISIONS.md).
+5. If the model becomes one of the models of this fork (D-011), write a decision in [DECISIONS.md](DECISIONS.md).

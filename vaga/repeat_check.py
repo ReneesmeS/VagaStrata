@@ -87,7 +87,7 @@ def main() -> int:
         print(f"NOT REPEATABLE: request(s) {differ} differ from request 1; "
               f"first token {'the same' if first_same else 'different'}")
     rec = {"time": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "label": a.label,
-           "config": pathlib.Path(a.config).name, "edits": qc.public_edits(a.drop_arg, a.set_arg, a.env),
+           "config": qc.config_name(a.config), "edits": qc.public_edits(a.drop_arg, a.set_arg, a.env),
            **bench.git_state(), "prompt": a.prompt, "times": a.times, "max_new": a.max_new,
            "gpu_temp_start_c": temp0, "status": status, PINNED.replace("-", "_"): PINNED in logs,
            "repeatable": ok, "first_token_same": first_same, "differ_from_request_1": differ, "answers": answers}

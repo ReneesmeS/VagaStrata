@@ -25,7 +25,7 @@ These files come from shard 1. A new build can usually read them. Make them agai
 | Draft layer of 2026-12-04 (`<pack>/mtp-rt`) | about 0.3 GB | `terminal/tools/mtp_rt_q4.py` |
 | Draft layer of 2026-12-07 (`<pack>/mtp-rt-1207`) | about 0.3 GB | `terminal/tools/mtp_rt_q4.py` on shard 1 at revision `9bf175881f72` |
 | Expert profile (`<pack>/expert-profile*.bin`) | under 1 MB | `terminal/tools/make_profile.py --no-base --n-layer 40 --n-expert 256` |
-| Traced expert profile (`<pack>/expert-profile-traced.bin`) | 80 KB | 14 prompts of `tools/bench/profile_corpus.json` ([EXP-0009](EXP-0009-expert-profile.md)); not in the daily config |
+| Traced expert profile (`<pack>/expert-profile-traced.bin`) | 80 KB | 14 prompts of `tools/bench/profile_corpus.json` ([EXP-0009](EXP-0009-expert-profile.md)); not in the run config |
 
 ## Files that we did not get
 

@@ -108,7 +108,7 @@ class StrataServer:
 
 def edited_config(cfg_path: str, drop: list[str], sets: list[str], env: list[str], out_dir: str, tag: str) -> str:
     """Write a copy of a run config to out_dir with the edits of vaga/bench.py (--drop-arg, --set-arg, --env), and
-    return its path. In the copy, a VagaStrata engine writes its log to out_dir, not to the log of the daily setup.
+    return its path. In the copy, a VagaStrata engine writes its log to out_dir, not to the log of the run config.
     The run config itself does not change (AGENTS.md rule 9)."""
     cfg = json.loads(pathlib.Path(cfg_path).read_text(encoding="utf-8"))
     cfg["args"] = bench.edit_args(list(cfg.get("args", [])), drop, sets)
@@ -122,12 +122,17 @@ def edited_config(cfg_path: str, drop: list[str], sets: list[str], env: list[str
 
 
 def public_edits(drop: list[str], sets: list[str], env: list[str]) -> dict:
-    """The edits of a run config for a result line, with each path cut to its last part."""
+    """The edits of a run config for a result line, with each path cut to its last part (the pack folder: `<pack>`)."""
     def cut(s: str) -> str:
         name, eq, value = s.partition("=")
-        return name + eq + bench.public([value])[0] if eq else s
+        return name + eq + bench.LOCAL_FOLDERS.get(name, bench.public([value])[0]) if eq else s
     rec = {"drop_arg": list(drop), "set_arg": [cut(s) for s in sets], "env": [cut(e) for e in env]}
     return {k: v for k, v in rec.items() if v}
+
+
+def config_name(cfg_path: str) -> str:
+    """The run config at cfg_path for a result line: a placeholder, not the name of the local file."""
+    return bench.config_name(json.loads(pathlib.Path(cfg_path).read_text(encoding="utf-8")))
 
 
 def start(cfg_path: str, log_dir: str):
@@ -222,7 +227,7 @@ def main() -> int:
               f"template differently, so those rows do not count")
     print("PASS" if ok else "FAIL: a difference is not a near-tie; look for a fault")
     rec = {"time": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "label": a.label,
-           "a": pathlib.Path(a.a).name, "b": pathlib.Path(a.b).name,
+           "a": config_name(a.a), "b": config_name(a.b),
            "a_edits": public_edits(a.a_drop_arg, a.a_set_arg, a.a_env),
            "b_edits": public_edits(a.b_drop_arg, a.b_set_arg, a.b_env), **bench.git_state(), "max_new": a.max_new,
            "near": a.near, "prompts": PROMPTS, "rows": rows, "pass": ok}

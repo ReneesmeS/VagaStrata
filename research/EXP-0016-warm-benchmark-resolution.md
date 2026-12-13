@@ -14,7 +14,7 @@
 
 - VagaStrata `00f1578cb` (the engine of 2026.12.3). RTX 5060 Laptop GPU 8 GB, Intel Core Ultra 7 251HX, 32 GB
   DDR5-5600, Windows 11. Qwen4-35B-A3B UD-IQ4_XS.
-- The daily 256K run config: int8 KV cache, the draft layer (`STRATA_MTP_KEEP=1`), `--resident-experts`, the
+- The 256K run config: int8 KV cache, the draft layer (`STRATA_MTP_KEEP=1`), `--resident-experts`, the
   P-cores, `--vram-reserve-mib 300`, `--conversation-cache-mib 0`, and the three switches of
   [EXP-0013](EXP-0013-upstream-switches.md). A and B: the same config, with `--resident-budget-gib 14` (see "The
   start failure").
@@ -50,8 +50,8 @@
 | Comparison | Write: 95% range (width) | Read: 95% range (width) |
 |---|---|---|
 | [EXP-0011](EXP-0011-commit-double-charge.md), old and new engine | −7.1 to +7.1% (14.2) | −5.2 to −0.5% (4.7) |
-| [EXP-0013](EXP-0013-upstream-switches.md), daily and switches | −3.4 to +10.9% (14.3) | −2.2 to +11.9% (14.1) |
-| EXP-0013, daily and overlap | −6.4 to +14.5% (20.9) | −10.9 to +10.6% (21.5) |
+| [EXP-0013](EXP-0013-upstream-switches.md), base and switches | −3.4 to +10.9% (14.3) | −2.2 to +11.9% (14.1) |
+| EXP-0013, base and overlap | −6.4 to +14.5% (20.9) | −10.9 to +10.6% (21.5) |
 | [EXP-0015](EXP-0015-ports-0.2.28.md), 2026.12.2 and the ports | −13.6 to +31.4% (45.0) | −4.1 to +10.9% (15.0) |
 | This experiment, warm A/A | −8.4 to +7.3% (15.7) | −2.4 to +2.4% (4.8) |
 
@@ -73,7 +73,7 @@
   RAM copy here is 14.0 GiB (the one-shot runs started with about 21.5 GiB of free RAM and could hold almost all
   16.1 GiB of experts), and because of the heat of the continuous load.
 
-**The start failure.** The first try used the daily config without `--resident-budget-gib`, with 22.9 GiB of free
+**The start failure.** The first try used the run config without `--resident-budget-gib`, with 22.9 GiB of free
 RAM. The server did not start:
 
 - The engine made the full RAM copy (16.14 GiB, all experts) and registered it for the GPU. The next `cudaMalloc`
@@ -82,7 +82,7 @@ RAM. The server did not start:
 - The cause is upstream issue #3725: Windows charges page-locked memory to the GPU's shared WDDM segment (about half
   of the RAM, which the commit check does not show). `engine/src/core/expert_source.cpp` cuts the RAM copy to fit
   this segment only with two or more CUDA devices. With one card, there is no cut.
-- Today the RAM copies of 10.5, 12.8 and 14.0 GiB started, and 16.14 GiB did not. [E] The daily config makes the full
+- Today the RAM copies of 10.5, 12.8 and 14.0 GiB started, and 16.14 GiB did not. [E] The run config makes the full
   copy when about 20.4 GiB of RAM is available when the copy is made (16.14 GiB plus 4 GiB of headroom and 0.25 GiB of
   margin), for example after a restart with no other programs.
 - With 14 GiB, the Windows commit still had only 0.6 GiB free after the start, and the server worked. So the limit
@@ -95,7 +95,7 @@ RAM. The server did not start:
   5% needs less heat drift (a rest for the CPU between sessions, fewer requests in a session) or more sessions.
 - In a benchmark, set the RAM copy (`--set-arg=--resident-budget-gib=14`). Then the result does not depend on the free
   RAM, and the server starts.
-- The daily setup can fail to start when much RAM is free. Two fixes are possible: `--resident-budget-gib` in the run
+- The server can fail to start when much RAM is free. Two fixes are possible: `--resident-budget-gib` in the run
   config, or the cut of #3725 for one card in the engine.
 
 ## Next step

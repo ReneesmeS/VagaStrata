@@ -34,7 +34,7 @@ layer of 2026-12-07 with `--spec 3`, greedy, about 24 GiB of free RAM at the sta
   (1 GiB more gave +19% with the KV cache in VRAM, [EXP-0017](research/EXP-0017-shared-gpu-memory.md)).
 - With the KV cache in RAM, the server keeps about 2.9 GiB less RAM free during a request (EXP-0019).
 - For 60 s after a picture, while the picture reader is loaded, the write speed is about 9% lower
-  ([EXP-0018](research/EXP-0018-pictures-daily.md)).
+  ([EXP-0018](research/EXP-0018-pictures-run-config.md)).
 
 Against llama.cpp b12974 on the same laptop (2026-12-04, the same one-shot method for both engines, a 4,096-token
 prompt): write 42.2 against 32.3 tok/s, read 707 against 170 tok/s

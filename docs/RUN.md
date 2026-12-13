@@ -58,7 +58,7 @@ The server reads a JSON run config. This example is for 8 GB of VRAM, 32 GB of R
            "--mtp", "<pack>\\mtp-rt", "--spec", "3",
            "--resident-experts", "--pool-affinity", "p-cores", "--vram-reserve-mib", "300",
            "--conversation-cache-mib", "0"],
-  "env": {"STRATA_MTP_KEEP": "1", "STRATA_FILE_RELEASE": "1"},
+  "env": {"STRATA_MTP_KEEP": "1", "STRATA_FILE_RELEASE": "1", "STRATA_ROW_PF": "4096"},
   "cwd": "<repository>\\terminal",
   "tokenizer": "<pack>\\tokenizer",
   "model_name": "qwen4-35b-a3b",
@@ -75,7 +75,8 @@ Why these options:
 | `--ple-gguf <shard 2>` | Without the n-gram table, every result changes. |
 | `--resident-experts` | Keeps a RAM copy of most experts and leaves 4 GiB of RAM free after the copy at the start. The default mode pins all experts, and Windows refuses that on a 32 GB machine. |
 | `--conversation-cache-mib 0` | The default cache takes up to 8 GiB of RAM. Then Windows cannot page-lock the RAM copy. |
-| `--pool-affinity p-cores` | The CPU experts run on the P-cores. |
+| `--pool-affinity p-cores` | The CPU experts run on the P-cores. E-cores in the pool make it slower on this laptop ([EXP-0021](../research/EXP-0021-cpu-expert-path-profile.md)). |
+| `STRATA_ROW_PF=4096` | The CPU expert pool requests the weights 4 KiB ahead of the row that it computes. Without it, the rows wait for RAM latency: the pool's rows phase is 1.4 to 1.5 times faster with it, and the output bits do not change (EXP-0021, decision D-021). |
 | `--kv-resident 20480` | The whole KV cache goes to page-locked RAM, and 20,480 cells of each attention layer stay in VRAM. The freed VRAM holds about 1,540 more experts: write +13.8%, read +33% at 4K and +68% at 24K ([EXP-0019](../research/EXP-0019-kv-in-ram.md)). The output does not change. During a request, the server keeps about 2.9 GiB less RAM free: close large programs first. |
 | `STRATA_FILE_RELEASE=1` | After a prompt, the engine fills the borrowed expert slots again from the model file. This switch moves those mapped pages out of the engine's working set. Without it, free RAM can fall below 1.5 GiB. |
 | `STRATA_MTP_KEEP=1` | At 256K, the engine can remove the draft layer to free VRAM (with the whole KV cache in VRAM, it does). This switch keeps it. |
@@ -124,7 +125,7 @@ The server reads pictures with `strata-vision` and the model's `mmproj` file ([E
 
 - `"gpu": false` reads pictures on the CPU (about 2 s each, about 1 GiB of RAM). The GPU reader needs 1.1 GiB of VRAM.
 - `"elastic": true` starts the reader with the first picture and stops it after `elastic_idle_s` seconds without one.
-  While it runs, the write speed is about 9% lower ([EXP-0018](../research/EXP-0018-pictures-daily.md)). A shorter
+  While it runs, the write speed is about 9% lower ([EXP-0018](../research/EXP-0018-pictures-run-config.md)). A shorter
   idle time shortens this time; each restart costs about 2.3 s on the next picture.
 - A reader that cannot start does not stop the engine: the picture request fails with HTTP 503, and text works.
 

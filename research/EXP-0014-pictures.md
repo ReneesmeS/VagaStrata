@@ -1,15 +1,15 @@
 # EXP-0014: Pictures (vision) on this laptop
 
 - **Date:** 2026-12-05
-- **Status:** first test done; the daily setup waits for the port of the server's reader commit of v0.2.28 (D-018)
-- **Question:** Can the daily server read pictures, and what does it cost in time, RAM and VRAM?
+- **Status:** first test done; the run config waits for the port of the server's reader commit of v0.2.28 (D-018)
+- **Question:** Can the server read pictures, and what does it cost in time, RAM and VRAM?
 - **Result:** Yes. The picture reader `strata-vision` (Strata's own Qwen vision tower) with the model's `mmproj` file
-  read a test picture correctly through the daily 256K config. On the CPU it needs about 2 s per picture and about
+  read a test picture correctly through the 256K run config. On the CPU it needs about 2 s per picture and about
   1 GiB of RAM; on the GPU 0.14 s and 1.1 GiB of VRAM, which the 256K config does not have free.
 
 ## Setup
 
-- VagaStrata 2026.12.2 (`q4_lite`), the daily 256K run config with the switches of
+- VagaStrata 2026.12.2 (`q4_lite`), the 256K run config with the switches of
   [EXP-0013](EXP-0013-upstream-switches.md). RTX 5060 Laptop GPU 8 GB, Intel Core Ultra 7 251HX, 32 GB DDR5-5600,
   Windows 11.
 - The picture encoder: `mmproj-F16.gguf` of `unsloth/Qwen4-35B-A3B-GGUF` (899,283,200 bytes, see
@@ -38,7 +38,7 @@
 | CPU, 300 tokens (the server's CPU default) | 2.3 s | 294 tokens in 1.76 s | the same |
 | GPU (`--gpu`) | 9.6 s | 384 tokens in 0.14 s | 1,156 MiB of VRAM |
 
-**Through the server** (the daily 256K config, the CPU reader): the answer named both texts, the three shapes, their
+**Through the server** (the 256K run config, the CPU reader): the answer named both texts, the three shapes, their
 colors and their places correctly. The same picture in the next request came from the reader's cache.
 
 **RAM:**
@@ -63,12 +63,12 @@ write speed with and without the loaded reader needs a run with a lower RAM guar
 - Use `"elastic": true`: it costs nothing until the first picture.
 - Upstream v0.2.28 adds picture support to its separate `.strata` engine, which we do not use, and a server fix for a
   Qwen4 GGUF run with a picture reader (`2bdd134a2`). Port that commit (decision D-018), then put pictures into the
-  daily setup and measure the write speed with and without the reader.
+  run config and measure the write speed with and without the reader.
 
 ## Next step
 
 1. Port the server commit `2bdd134a2` of v0.2.28 (decision D-018). Test the pictures again.
-2. Choose the daily setup for pictures: the elastic CPU reader in the daily config, or a separate run config for
+2. Choose the run config for pictures: the elastic CPU reader in the run config, or a separate run config for
    sessions with pictures.
 3. Measure the write speed with and without the loaded reader (same server, alternating).
 

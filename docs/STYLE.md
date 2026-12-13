@@ -48,8 +48,9 @@ This page gives the rules that we use and the approved terms.
 
 This repository can become public. Write only technical facts.
 
-- Do not write personal names, user names, e-mail addresses or home folder paths.
-- Use placeholders for local paths, for example `<model folder>`.
+- Do not write personal names, user names, e-mail addresses, home folder paths or the names of local files.
+- Use placeholders for local paths and names, for example `<model folder>`, `<pack>` and `<run config 256K>`.
+- Describe the run config of docs/RUN.md, not a personal setup.
 - Write a decision as a technical statement with its reason.
   For example: "Decision: remove SYCL. Reason: no test hardware."
 - Credit upstream authors by their public user name and pull request number.

@@ -36,7 +36,8 @@ Run the commands from the repository folder. The Python environment is `.venv` (
 2. **Write in the style of [docs/STYLE.md](docs/STYLE.md)** (ASD-STE100): short sentences, one instruction in each
    sentence, the terms of the glossary.
 3. **Write only technical facts.** The repository can become public. Do not write personal names, user names,
-   e-mail addresses, home folder paths or text from chats. Use placeholders such as `<model folder>`.
+   e-mail addresses, home folder paths, the names of local files or text from chats. Use placeholders such as
+   `<model folder>`, `<pack>` and `<run config 256K>`. Describe the run config of docs/RUN.md, not a personal setup.
 4. **Keep the paths of the upstream code that we compile** (decision D-018), so that upstream commits can be
    cherry-picked onto it. Delete what we do not compile or run. Do not merge upstream releases: port the useful
    commits ([docs/UPSTREAM.md](docs/UPSTREAM.md)).
@@ -52,8 +53,8 @@ Run the commands from the repository folder. The Python environment is `.venv` (
 8. **Protect the test machine.** Run one engine at a time. Before a run, make sure that about 24 GB of RAM is free
    (with the KV cache in RAM, the lowest free RAM is about 21 GiB below that at the start; EXP-0019).
    `vaga/bench.py` stops the engine when free RAM falls below 1.5 GiB.
-9. **Do not change the daily setup outside the repository** (run configs, launchers) without the agreement of the
-   person who uses the machine.
+9. **Do not change files outside the repository** (run configs, launchers) without the agreement of the person who
+   uses the machine.
 10. **Commit messages are technical:** what changed and why. Credit upstream authors by user name and pull request.
 11. **Protect the hardware** (decision D-012). Download a model one time and record it in `research/models.md`;
     never delete a model and download it again. Read model files in place; do not write copies. Check the free

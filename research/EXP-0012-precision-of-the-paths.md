@@ -57,7 +57,7 @@ same top token at 14 positions, and a better log probability of the next token a
 
 | Run | Mean KL | Top-1 | Perplexity change, all texts (95% range) | t | Agent text |
 |---|---:|---:|---|---:|---:|
-| int8 KV cache (the daily setting) | 0.048 | 93.4% | +0.90% (−0.52% to +2.35%) | +1.3 | +4.0% (t +1.2) |
+| int8 KV cache (the setting of the run config) | 0.048 | 93.4% | +0.90% (−0.52% to +2.35%) | +1.3 | +4.0% (t +1.2) |
 | fp8 KV cache (`--kv fp8`, same size) | 0.055 | 93.1% | −0.18% (−1.72% to +1.39%) | −0.2 | −1.0% (t −0.3) |
 | 1,500 expert-cache slots (11 to 16% of the expert work on the GPU) | 0.055 | 93.5% | −2.53% (−4.03% to −1.02%) | −3.3 | −11.0% (t −3.4) |
 

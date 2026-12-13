@@ -148,7 +148,7 @@ def setup_record(spec: argparse.Namespace, cfg: dict) -> dict:
     return {"label": spec.label, "engine": "strata",
             **(dict(commit=spec.commit, dirty=False) if spec.commit else bench.git_state()),
             "exe": exe.name, "exe_mtime": dt.datetime.fromtimestamp(exe.stat().st_mtime).isoformat(timespec="seconds"),
-            "config": pathlib.Path(spec.config).name, "args": bench.public(args), "env": cfg.get("env") or {}}
+            "config": bench.config_name(cfg), "args": bench.public(args), "env": cfg.get("env") or {}}
 
 
 def compare(path: pathlib.Path, la: str, lb: str) -> int:

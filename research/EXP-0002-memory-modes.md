@@ -45,3 +45,10 @@ Server memory [V]:
 ## Next step
 
 - Test a fixed page file (for example 16 GB) for commit-limit failures. This is a system setting.
+
+## Addition (2026-12-09)
+
+- The default arena failed because it page-locked all 16 GiB. With `STRATA_ARENA_PIN_GIB=N`, the engine page-locks at
+  most N GiB and locks the rest in the working set. On the 256K run config, the arena with 12 GiB pinned by need
+  (`STRATA_PIN_BY_NEED=1`) wrote 18.1% faster and read 30.2% faster on the warm server than the RAM copy mode, with a
+  little more free RAM ([EXP-0021](EXP-0021-cpu-expert-path-profile.md)).

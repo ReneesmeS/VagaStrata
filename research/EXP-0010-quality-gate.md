@@ -14,7 +14,7 @@
 
 ## Setup
 
-- A: VagaStrata 2026.12.1, the daily server config (256K, int8 KV cache, draft layer on).
+- A: VagaStrata 2026.12.1, the run config (256K, int8 KV cache, draft layer on).
 - B: llama.cpp b12974 `llama-server --jinja`, 256K, `q8_0` KV cache (the reference).
 - Hardware: RTX 5060 Laptop GPU 8 GB, 32 GB DDR5-5600, Windows 11. Model: Qwen4-35B-A3B UD-IQ4_XS.
 - Tool: `vaga/quality_check.py`: 8 English prompts of `tools/bench/profile_corpus.json`, chat API, thinking off,
@@ -78,7 +78,7 @@ above).
 
 ## Results, part 3: the causes of the changing answers [V]
 
-- **Setup:** the daily 256K run config without the draft layer (`--drop-arg=--mtp`), `--resident-budget-gib=14`,
+- **Setup:** the 256K run config without the draft layer (`--drop-arg=--mtp`), `--resident-budget-gib=14`,
   `STRATA_PREFILL_CPU_SHARE=0` and `STRATA_RESIDENT_PIN=0` (see "Start failures" below). Same build and hardware as
   above. The trivia prompt (index 43), 32 tokens, 6 requests to one server for each setup.
 - **Tool:** `vaga/repeat_check.py --times 6 --max-new 32` with `--set-arg` for each change.
@@ -177,7 +177,7 @@ cache. Raw data: [`data/yardstick.jsonl`](data/yardstick.jsonl). Each run takes 
   succeeded (repeat checks, gates and yardstick runs, all without the draft layer). Its effect on the speed is not
   measured yet.
 - Free commit at idle: 19.3 GiB of a 35.5 GiB limit. Free RAM: 21.3 GiB.
-- [EXP-0011](EXP-0011-commit-double-charge.md) fixes the cause in the engine. The daily config does not use
+- [EXP-0011](EXP-0011-commit-double-charge.md) fixes the cause in the engine. The run config does not use
   `STRATA_RESIDENT_PIN=0`: the copy is then not locked in RAM, and the GPU loses its PCIe share of the experts.
 
 ## Conclusion
@@ -185,7 +185,7 @@ cache. Raw data: [`data/yardstick.jsonl`](data/yardstick.jsonl). Each run takes 
 - The answers change between requests because of two adaptive parts of the engine, not because of prompt reuse:
   1. the adaptive tier: it changes which experts the GPU computes;
   2. the draft policy: it changes the verify windows with the measured times.
-- With `--adapt-swaps 0` and without drafts, the engine is bit-repeatable. The daily config needs a repeatable setup
+- With `--adapt-swaps 0` and without drafts, the engine is bit-repeatable. The run config needs a repeatable setup
   that keeps the draft layer: `--adapt-swaps 0` with `"draft_costs": true` is the candidate.
 - The quality question is larger than the gate. Paths that should agree differ by a mean KL of about 0.05. The int8
   KV cache gave 0.9% more perplexity (4.0% on the agent text) against fp16; [EXP-0012](EXP-0012-precision-of-the-paths.md)
@@ -198,7 +198,7 @@ cache. Raw data: [`data/yardstick.jsonl`](data/yardstick.jsonl). Each run takes 
 1. Measure llama.cpp's own differences on the yardstick texts: f16 against q8_0 KV cache (`llama-perplexity
    --kl-divergence-base` and `--kl-divergence`). If its KL is much smaller than 0.05, look for a loss of precision in
    our int8 KV cache and in the CPU and GPU expert paths.
-2. Test the candidate repeatable daily setup with the draft layer on: `--adapt-swaps 0`, `"draft_costs": true` and
+2. Test the candidate repeatable run config with the draft layer on: `--adapt-swaps 0`, `"draft_costs": true` and
    `STRATA_RESIDENT_PIN=0`. Measure the repeatability (`repeat_check.py`) and the speed against the current config
    (A, B, B, A, three runs each).
 3. Choose the KV format with the yardstick: int8 at 256K, or fp16 at 128K (about the same VRAM).

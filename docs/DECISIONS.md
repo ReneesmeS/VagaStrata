@@ -137,9 +137,9 @@ Format: number, date, decision, reason, result.
     answers.
   - The research items that wait for a reliable quality check (D-013) can now be measured.
 
-## D-015 (2026-12-04): Keep the adaptive parts of the daily setup
+## D-015 (2026-12-04): Keep the adaptive parts of the run config
 
-- **Decision:** Keep the adaptive tier and the measured window costs of the draft policy in the daily run config.
+- **Decision:** Keep the adaptive tier and the measured window costs of the draft policy in the run config.
   Accept that the same request can give a different answer each time.
 - **Reason:** The causes of the changing answers are known and are not faults
   ([EXP-0010](../research/EXP-0010-quality-gate.md)): the adaptive tier changes which experts the GPU computes, and
@@ -147,7 +147,7 @@ Format: number, date, decision, reason, result.
   run on the GPU: the perplexity changed in both directions on single texts. Without the adaptive tier, the hit rate
   of the expert cache fell from about 45% to 4% (EXP-0010, part 3).
 - **Result:** A test that needs repeatable answers uses `--adapt-swaps 0` and no drafts (`--suffix-draft 0`, no
-  `--mtp`), or the fixed setup of the yardstick. The answers of the daily server are not a check between builds.
+  `--mtp`), or the fixed setup of the yardstick. The answers of the server are not a check between builds.
 
 ## D-016 (2026-12-04): Run the checks that match the change
 
@@ -177,7 +177,7 @@ Format: number, date, decision, reason, result.
   decision replaces D-003.
 - **Reason:** D-003 kept `engine/src/image` as "the code that reads pictures". Its own header says otherwise. The real
   reader works with this model on this laptop ([EXP-0014](../research/EXP-0014-pictures.md)).
-- **Result:** `vaga\build_vision.cmd` builds the reader. Pictures enter the daily setup after the sync to upstream
+- **Result:** `vaga\build_vision.cmd` builds the reader. Pictures enter the run config after the sync to upstream
   v0.2.28, which adds picture support for the `q4_lite` engine.
 
 ## D-018 (2026-12-05): Port useful upstream commits; do not merge releases
@@ -203,7 +203,7 @@ Format: number, date, decision, reason, result.
   - [UPSTREAM.md](UPSTREAM.md) gives the procedure. AGENTS.md rule 4 changes.
   - The full Python check of D-016 runs after a change to many Python parts (a port of many server commits, or a
     Phase B step that removes Python code), not after a sync.
-  - Pictures enter the daily setup after the port of the server's reader commit of v0.2.28, not after a sync (this
+  - Pictures enter the run config after the port of the server's reader commit of v0.2.28, not after a sync (this
     changes the result of D-017).
   - Costs: each port takes some work by hand, and an upstream improvement arrives only when we review and port it.
 
@@ -211,7 +211,7 @@ Format: number, date, decision, reason, result.
 
 - **Decision:** Rename the fork from StrixStrata to VagaStrata in everything that the fork owns: the documents, the
   programs (`vagastrata.exe`, `vagastrata-vision.exe`), the tools folder (`vaga/`), the build folders
-  (`build/vaga-*`), the build settings (`VAGA_CUDA`, `VAGA_JOBS`) and the API model name of the daily run configs
+  (`build/vaga-*`), the build settings (`VAGA_CUDA`, `VAGA_JOBS`) and the API model name
   (`qwen4-35b-a3b-vaga`). Keep upstream's internal names (the `STRATA_*` switches, the CMake targets, the Python
   packages), and keep the measured data as they were recorded.
 - **Reason:** The fork becomes a public repository with its own name. Upstream's internal names stay, so that
@@ -230,3 +230,14 @@ Format: number, date, decision, reason, result.
 - **Result:** docs/RUN.md uses it, with the draft layer of 2026-12-07 and `--spec 3`
   ([EXP-0020](../research/EXP-0020-draft-layer-1207.md)). The test tools need about 24 GB of free RAM at the start
   (AGENTS.md rule 8). The engine work that keeps more RAM free is in the [roadmap](ROADMAP.md).
+
+## D-021 (2026-12-09): The run config requests the CPU expert rows ahead
+
+- **Decision:** The run config of [RUN.md](RUN.md) sets `STRATA_ROW_PF=4096`: the row loops of the CPU expert pool
+  request the weights 4 KiB ahead of the row that they compute, into L2.
+- **Reason:** Without it, the rows of the CPU experts wait for RAM latency, because the hardware prefetcher stops at
+  each 4 KiB page. The rows phase then reads 27 to 32 GB/s; with the prefetch, 40 to 47 GB/s, with the same output bits
+  ([EXP-0021](../research/EXP-0021-cpu-expert-path-profile.md)). On a warm server with the PCIe share of the start, the
+  write speed was +1.4% and the read speed +0.7% (within the noise): the GPU then waits for the PCIe stream.
+- **Result:** docs/RUN.md uses it. The larger gain needs a smaller PCIe share, and the engine default for CPUs without
+  AVX-512 is to come; both are in the [roadmap](ROADMAP.md).

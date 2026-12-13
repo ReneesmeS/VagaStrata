@@ -321,9 +321,22 @@ def edit_args(args: list[str], drop: list[str], sets: list[str]) -> list[str]:
     return out
 
 
+#: the options whose value is a local folder: a result line has the placeholder of docs/RUN.md instead of its name
+LOCAL_FOLDERS = {"--pack": "<pack>"}
+
+
 def public(args: list[str]) -> list[str]:
-    """The arguments with every path cut to its last part."""
-    return [pathlib.PurePath(a).name if ("\\" in a or "/" in a) else a for a in args]
+    """The arguments for a result line: every path cut to its last part, and the pack folder as `<pack>`."""
+    return [LOCAL_FOLDERS[args[i - 1]] if i and args[i - 1] in LOCAL_FOLDERS
+            else pathlib.PurePath(a).name if ("\\" in a or "/" in a) else a for i, a in enumerate(args)]
+
+
+def config_name(cfg: dict) -> str:
+    """The run config for a result line: a placeholder with the context size, not the name of the local file."""
+    args = [str(x) for x in cfg.get("args", [])]
+    size = next((args[i + 1] for i in range(len(args) - 1) if args[i] in ("--max-context", "--ctx-size", "-c")), "")
+    kind = "llama.cpp run config" if cfg.get("engine") == "llama" else "run config"
+    return f"<{kind} {int(size) // 1024}K>" if size.isdigit() else f"<{kind}>"
 
 
 def parse(argv=None):
@@ -380,7 +393,7 @@ def main(argv=None) -> int:
                                    dict(commit=version, dirty=False) if kind == "llama" else git_state()),
                 "exe": pathlib.Path(exe).name,
                 "exe_mtime": dt.datetime.fromtimestamp(pathlib.Path(exe).stat().st_mtime).isoformat(timespec="seconds"),
-                "config": pathlib.Path(a.config).name, "args": public(args), "env": extra_env, "max_new": a.max_new,
+                "config": config_name(cfg), "args": public(args), "env": extra_env, "max_new": a.max_new,
                 "ram_available_gib_at_start": round(avail0, 1), **commit0, "machine": machine(), "note": a.note}
         out = pathlib.Path(a.out)
         out.parent.mkdir(parents=True, exist_ok=True)

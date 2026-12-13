@@ -6,6 +6,51 @@ Each version names its upstream base and the upstream commits that it ports (dec
 
 ## [Unreleased]
 
+## [2026.12.7] - 2026-12-13
+
+Upstream base: v0.2.27 (117c554a8) with the nine ports of 2026.12.4; the engine code is that of 2026.12.6. The run
+config of docs/RUN.md requests the CPU expert rows 4 KiB ahead (`STRATA_ROW_PF=4096`, decision D-021). EXP-0021
+profiles the CPU expert path: the rows wait for RAM latency, and the expert arena with a pin cap writes 18.1% faster
+and reads 30.2% faster on the warm server at 256K when about 24 GiB of RAM is free at the start.
+
+### Added
+
+- research/EXP-0021: a profile of the CPU expert path on the setup of EXP-0019, and a test of settings. The rows of the
+  CPU experts wait for RAM latency: with `STRATA_ROW_PF=4096`, the rows phase reads 40 to 47 instead of 27 to 32 GB/s,
+  with the same output bits. The CPU pool and the PCIe stream are two parallel paths for the missed experts: the row
+  prefetch with no PCIe share (`--pcie-frac 0`) gives 34.7 to 34.9 instead of 36.0 to 36.9 ms for each verify window.
+  E-cores make the pool slower. Before each pool call the host works alone for 2.6 to 3.3 ms of each window, and for
+  6.6 ms when the experts outside the RAM copy are read directly from the SSD. The expert arena with a pin cap
+  (`STRATA_ARENA_PIN_GIB=12`, `STRATA_PIN_BY_NEED=1`, no `--resident-experts`) holds all experts in RAM: on the warm
+  server at 256K it writes 18.1% faster and reads 30.2% faster than the RAM copy mode, with the same draft acceptance
+  and a little more free RAM. research/EXP-0002: the arena with a pin cap works.
+
+### Changed
+
+- The run config of docs/RUN.md sets `STRATA_ROW_PF=4096` (decision D-021): the CPU expert pool requests the weights
+  4 KiB ahead, and its rows phase is 1.4 to 1.5 times faster with the same output bits. On a warm server with the
+  PCIe share of the start: write +1.4%, read +0.7% (within the noise; EXP-0021).
+- research/EXP-0006: corrected. The GPU computes its cache hits while the CPU pool runs (the "R4 overlap" counter
+  belongs to a path that a native pack does not use), and the pool's low read rate came from RAM latency.
+- research/upstream.md: the review after v0.2.29 (reviewed up to `3c18849d1`: 21 Intel Arc, SYCL and packaging
+  commits, all rejected); six pull requests of the watch list closed upstream for housekeeping; the benchmarks #8953
+  (our GPU with upstream 0.1.77), #8981 and #8805; Basalt in the list of other engines.
+- research/papers.md: the scan of the CPU expert path of 2026-12-09, with each source read again (the AVX-VNNI tier of
+  Strata #7199, Basalt #955 and 0.7.2, the activation outliers, the split of the missed experts between the CPU and
+  the GPU). The E-core result of Strata #8981 does not apply on this laptop.
+- docs/ROADMAP.md: Now item 1 lists the measured next steps of the CPU expert path in order: the row prefetch, the
+  expert arena, the precision, then the kernel ports. The arena needs about 24 GiB of free RAM at the start, so the run
+  config of docs/RUN.md keeps the RAM copy mode; "More experts in the RAM copy" looks for a mode for less free RAM.
+  The DFlash2 port is smaller than written before: upstream `61c21fece` applies to our tree except one removed file.
+- docs/LIMITATIONS.md: the read mode of the experts outside the RAM copy and its dependence on the free RAM at the
+  start; the RAM latency of the CPU expert rows; E-cores in the pool.
+- `vaga/bench.py`, `vaga/bench_warm.py`, `vaga/repeat_check.py` and `vaga/quality_check.py` write placeholders for
+  local names into a result line: the run config as `<run config 256K>` (with its context size) instead of its file
+  name, and the pack folder as `<pack>`. The rows of `research/data` use the same placeholders, and the labels of
+  their base setups end in `base`. The docs and the experiment records use the term "run config" of docs/RUN.md;
+  research/EXP-0018 is now `EXP-0018-pictures-run-config.md`. AGENTS.md rule 3 and docs/STYLE.md: no names of local
+  files.
+
 ## [2026.12.6] - 2026-12-08
 
 Upstream base: v0.2.27 (117c554a8) with the nine ports of 2026.12.4; the engine code is that of 2026.12.5, and the
@@ -70,7 +115,7 @@ ports of 2026.12.4; the engine code is that of 2026.12.4.
 - The fork's name is VagaStrata (was StrixStrata, decision D-019): the programs `vagastrata.exe` and
   `vagastrata-vision.exe`, the tools folder `vaga/` (was `strix/`), the build folders `build/vaga-q4_lite` and
   `build/vaga-vision`, the build settings `VAGA_CUDA` and `VAGA_JOBS` (in `vaga/local.cmd`), and the API model name
-  `qwen4-35b-a3b-vaga` in the daily run configs. Upstream's internal names stay. The records of earlier versions
+  `qwen4-35b-a3b-vaga`. Upstream's internal names stay. The records of earlier versions
   below use the new names; the rows of `research/data` keep the names under which they were recorded.
 - README.md: the speed of 2026.12.4 through the API server (EXP-0017, EXP-0018), pictures, and the dated comparison
   with llama.cpp b12974.
@@ -94,13 +139,13 @@ after v0.2.28 by Niko1221: `f9f5e3599` and `ab98cf3af` (EXP-0018). The engine ch
   session the script waits for 21 GiB of free RAM (`--min-free-start-gib`): in a test session with 19.9 GiB at the
   start, free RAM fell to the 1.5 GiB limit of the RAM guard. Results: `research/data/bench_warm.jsonl`. It prints a
   note when a setup has no `--resident-budget-gib` (EXP-0016).
-- research/EXP-0018: pictures in the daily setup. The answers are correct (4.6 to 6.6 s with the reader start, 1.4 s
+- research/EXP-0018: pictures in the run config. The answers are correct (4.6 to 6.6 s with the reader start, 1.4 s
   from the cache), and a reader that cannot start gives HTTP 503 for the picture while text still works. The loaded,
   idle CPU reader lowers the write speed by 8.8% and the read speed by about 3% (its 0.98 GiB of RAM; no CPU, no GPU
   memory).
 - research/EXP-0017: the RAM copy and the shared GPU memory pool. All GPUs of the laptop share one pool of 18,311
   MiB, and the engine maps 0.49 GiB after the RAM copy. A copy 1.04 GiB larger writes 19% faster.
-- research/EXP-0016: the resolution of the warm-server benchmark. An A/A comparison (the daily 256K config with a
+- research/EXP-0016: the resolution of the warm-server benchmark. An A/A comparison (the 256K run config with a
   14 GiB RAM copy, 3 + 3 sessions) gives a 95% range of ±2.4% for the read speed (one-shot runs: 5 to 22 points
   wide) and of −8.4 to +7.3% for the write speed (no better than one-shot runs: the write speed falls about 7% in a
   session). The warm server reads 44% faster than the one-shot runs (1,067 against 743 tok/s). A new start failure:
@@ -113,9 +158,9 @@ after v0.2.28 by Niko1221: `f9f5e3599` and `ab98cf3af` (EXP-0018). The engine ch
   means no reader, the reader comes from the engine in use, and a reader that cannot start never stops the engine;
   `ab98cf3af`: its tests (the part for upstream's `.strata` picture work left out). docs/RUN.md and
   docs/LIMITATIONS.md give the cost of the loaded reader.
-- The daily setup reads pictures: both daily run configs (outside the repository) have the elastic CPU reader with a
-  60 s idle time. A copy of each read the test picture correctly (6.9 and 5.9 s with the reader start), and the
-  reader stopped about 60 s after the picture (EXP-0018). docs/RUN.md shows the 60 s.
+- Pictures in the run config: the elastic CPU reader with a 60 s idle time. With the 256K and the 128K run config,
+  the test picture gave a correct answer (6.9 and 5.9 s with the reader start), and the reader stopped about 60 s
+  after the picture (EXP-0018). docs/RUN.md shows the 60 s.
 - `vaga/upstream_digest.py` lists the commits and the releases after the "Reviewed up to" commit of
   research/upstream.md (`--since` gives another start, also a tag), names the files that each commit changes in the
   parts that we keep, and marks the commits that our history already holds (`cherry-pick -x`). On 2026-12-06 it
@@ -139,7 +184,7 @@ after v0.2.28 by Niko1221: `f9f5e3599` and `ab98cf3af` (EXP-0018). The engine ch
   docs/UPSTREAM.md: a conflict in a removed folder (`engine/src/q4lite`, `terminal/tools/image`) is solved with
   `git rm`.
 - docs/ROADMAP.md, the order of "Now": (1) the upstream digest lists only new commits, and a warm-server benchmark;
-  (2) pictures in the daily setup; (3) the CPU expert path as one item for speed and quality, with a profile of the
+  (2) pictures in the run config; (3) the CPU expert path as one item for speed and quality, with a profile of the
   expert pool first. "Next": measure the KV format, the draft layer and llama.cpp in one session.
 - research/upstream.md: the review of the 60 upstream commits after v0.2.28 (3 can help: `f9f5e3599`, `de8d8c508`,
   `162e5e90c`), a "Reviewed up to" row, and #8285 on the watch list.
@@ -206,7 +251,7 @@ Upstream base: v0.2.27 (117c554a8), plus seven ported commits of v0.2.28 by Niko
   #7916 switches are bit-exact; our model does not use the 4-bit prompt path; llama.cpp shows the same sensitivity on
   plain text; the KV formats (int8, fp8) do not change the perplexity significantly; experts on the GPU give a
   significantly lower perplexity than experts on the CPU (−2.5%). Raw data: `research/data/yardstick.jsonl`.
-- research/EXP-0013: three upstream switches in the daily setup. `STRATA_DF_PLE=1`, `STRATA_GRAPH_PRIO=1` and
+- research/EXP-0013: three upstream switches in the run config. `STRATA_DF_PLE=1`, `STRATA_GRAPH_PRIO=1` and
   `STRATA_LFUSE_PAIR=0` are bit-exact and not slower; `STRATA_ADAPT_OVERLAP_RESIDENT=1` gave no clear result.
 - Decision D-016: run the checks that match the change; the full Python check only after an upstream sync.
 - `vaga/yardstick.py`: the `prompt` and `pcompare` modes (the batched prompt path), and a paired test in `compare`
@@ -237,7 +282,7 @@ Upstream base: v0.2.27 (117c554a8). The engine changes in one file (`engine/src/
   copy keeps its commit charge), the engine fix, and a third reason why the answers change between requests: the
   PCIe share, which the engine measures in the first request.
 - Decisions D-014 (the yardstick is the quality check: evaluate the numbers, do not reject a change for a KL above 0
-  alone) and D-015 (keep the adaptive tier and the measured draft costs in the daily setup; the answers can change
+  alone) and D-015 (keep the adaptive tier and the measured draft costs in the run config; the answers can change
   between requests). docs/BENCHMARK.md: how to read a yardstick result, with the reference numbers of EXP-0010.
 - `vaga/yardstick.py`: runs upstream's quant quality yardstick (`terminal/tools/quant_quality.py`: top-1
   agreement, KL and perplexity on 5 texts of 1,000 tokens, teacher-forced). It changes a copy of the run config and
@@ -262,7 +307,7 @@ Upstream base: v0.2.27 (117c554a8). The engine changes in one file (`engine/src/
 - `vaga/quality_check.py`: a quality gate of two engines on 8 chat prompts (first difference, near-tie test, mean
   log-probability difference, prompt token counts). research/EXP-0010: VagaStrata 2026.12.1 against llama.cpp
   b12974 fails it: VagaStrata's first-token probabilities change between runs; the cause is open.
-- research/EXP-0009: an expert profile from 14 traced prompts. No gain (write +2%, read -11%); the daily config
+- research/EXP-0009: an expert profile from 14 traced prompts. No gain (write +2%, read -11%); the run config
   keeps the uniform profile. `vaga/bench.py` now also waits for 18 GiB of free commit before a run.
 - research/EXP-0006 (done): a profile of one token at 256K. The CPU expert pool takes 36% of each token (48% with
   the draft layer) at about a quarter of the RAM bandwidth; the GPU cache work does not overlap it; E-cores do not help.
@@ -276,11 +321,11 @@ Upstream base: v0.2.27 (117c554a8). The engine changes in one file (`engine/src/
   `--label` is necessary.
 - `vaga/quality_check.py`: `--a-drop-arg`, `--a-set-arg`, `--a-env` and the same for B change a copy of each run
   config. The run configs do not change, and a test writes the engine log to its own folder, not to the log of the
-  daily setup. The server stops when free RAM falls below 1.5 GiB.
+  run config. The server stops when free RAM falls below 1.5 GiB.
 - docs/LIMITATIONS.md: the causes of the changing answers, the cost of the int8 KV cache, the cause of the
   `pinned-memory-exhausted` starts, and `--expert-cache 0` (it means `auto` with an expert profile).
 - AGENTS.md rule 12 names the yardstick (D-014). docs/ROADMAP.md: the first item is now the source of the path
-  differences; the KV format of the daily setup is a Next item.
+  differences; the KV format of the run config is a Next item.
 
 ### Fixed
 

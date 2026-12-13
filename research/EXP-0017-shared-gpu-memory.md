@@ -16,7 +16,7 @@
 - VagaStrata `4757630f9` (the fix) and 2026.12.3 (`2f176fe74`, the copy `vagastrata-2026.12.3.exe`). RTX 5060 Laptop
   GPU 8 GB, Intel Core Ultra 7 251HX with its integrated GPU (the desktop), 32 GB DDR5-5600, Windows 11.
   Qwen4-35B-A3B UD-IQ4_XS (the whole RAM copy: 16.14 GiB).
-- The daily 256K run config. Free RAM at the start: 22.3 to 22.7 GiB (large programs closed). The RAM-limited check:
+- The 256K run config. Free RAM at the start: 22.3 to 22.7 GiB (large programs closed). The RAM-limited check:
   18.6 GiB (a test process held 4 GiB).
 - The shared GPU memory of each process and of each adapter: the Windows counters
   `\GPU Process Memory(*)\Shared Usage` and `\GPU Adapter Memory(*)\Shared Usage`, one sample each second. The pool:
@@ -56,7 +56,7 @@ tokens and 128 written tokens; labels `fix-a-old-b14` and `fix-b-new` in [`data/
 | Setup | RAM copy | Write (tok/s) | Read (tok/s) | Drafts accepted |
 |---|---:|---:|---:|---:|
 | A: 2026.12.3 with `--resident-budget-gib 14` | 14.00 GiB | 38.9 (sd 0.9) | 1,063 (sd 18) | 70% |
-| B: the fix, the daily config | 15.02 to 15.04 GiB | 46.4 (sd 1.0) | 1,104 (sd 7) | 68% |
+| B: the fix, the run config | 15.02 to 15.04 GiB | 46.4 (sd 1.0) | 1,104 (sd 7) | 68% |
 | Change of B against A | | +19.3% (95% range +14.0 to +24.7%) | +3.9% (+0.1 to +7.7%) | |
 
 - Each B session wrote faster than each A session (45.7 to 47.5 against 38.2 to 39.9 tok/s). The free RAM, the GPU
@@ -71,12 +71,12 @@ at that moment). The pool did not cut. So the fix changes nothing when the free 
 **Output:** the yardstick (the decode path, the setup of [EXP-0012](EXP-0012-precision-of-the-paths.md): no draft
 layer, a 14 GiB RAM copy, no page-locking, `--pcie-frac 0`) gave a result file that is byte-identical to that of
 2026.12.3 ([EXP-0015](EXP-0015-ports-0.2.28.md)) and to the reference of EXP-0010 and EXP-0012: top-1 agreement 100%,
-KL 0, perplexity 6.417. The fix changes no compute path. In the daily setup, the answers change only as with any
+KL 0, perplexity 6.417. The fix changes no compute path. In the run config, the answers change only as with any
 other size of the RAM copy (decision D-015).
 
 ## Conclusion
 
-- The daily server starts with much free RAM, and it is faster than with a fixed budget. The fix is in the daily
+- The server starts with much free RAM, and it is faster than with a fixed budget. The fix is in the daily
   build.
 - This laptop cannot page-lock the whole copy (16.14 GiB): the pool (17.88 GiB) minus the desktop (about 1.4 GiB)
   minus the engine's 0.9 GiB leaves about 15.6 GiB, and the fix keeps 0.5 GiB of it free.

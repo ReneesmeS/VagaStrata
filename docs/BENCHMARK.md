@@ -78,7 +78,7 @@ EXP-0015).
    ```
 
    The options of a setup are those of `bench.py`: `--exe`, `--commit`, `--drop-arg`, `--set-arg` and `--env`.
-   To measure the daily config as it is, leave the budget out in both setups, and start them with the same free RAM.
+   To measure a run config as it is, leave the budget out in both setups, and start them with the same free RAM.
 3. To make the table again later: `.venv\Scripts\python.exe vaga\bench_warm.py --compare <A> <B>`.
 4. To run the comparison in three parts, use `--sessions 1` three times, and swap A and B in the second part. The
    sessions are then in the order A, B, B, A, A, B, and `--compare` joins the sessions of each label

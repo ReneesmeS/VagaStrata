@@ -11,7 +11,7 @@
 
 - **Hardware:** RTX 5060 Laptop GPU 8 GB, Intel Core Ultra 7 251HX, 32 GB DDR5-5600, Windows 11.
 - **Model:** Qwen4-35B-A3B UD-IQ4_XS (the same two files for both engines).
-- **A, VagaStrata 2026.12.1:** the daily run config: 256K context, int8 KV cache, draft layer on
+- **A, VagaStrata 2026.12.1:** the run config: 256K context, int8 KV cache, draft layer on
   (`STRATA_MTP_KEEP=1`), `--resident-experts --pool-affinity p-cores --vram-reserve-mib 300 --spec 2`.
 - **B, llama.cpp b12974:** `llama-server`, 256K context, `q8_0` K and V cache, `--fit off --n-gpu-layers all
   --n-cpu-moe 39 --load-mode mmap --lazy-mode on --flash-attn on --batch-size 2048 --ubatch-size 512 --threads 6
