@@ -1489,6 +1489,13 @@ void ExpertPool::drain(int id, ExpertScratch& scratch, uint32_t epoch) {
     }
 }
 
+// The first row of part `p` of `k`, on a multiple of 4 (the 4-row kernels).
+static int part_row(int rows, int p, int k) {
+    if (p >= k) return rows;
+    const int r = (int) ((int64_t) rows * p / k);
+    return (rows & 3) == 0 ? (r + 2) & ~3 : r;
+}
+
 // BW-G: task i of a mode-7 batch (see DepExpert in pool.hpp): i < nb * k_gu = gate/up rows, then down rows.
 void ExpertPool::dep_task(int i) {
     const NativeFmt& f = *nfmt_;
@@ -1496,7 +1503,7 @@ void ExpertPool::dep_task(int i) {
     if (i < ngu) {
         const int e = i / dep_k_gu_, p = i % dep_k_gu_;
         const int h = (int) f.n_ff;
-        const int r0 = (int) ((int64_t) h * p / dep_k_gu_), r1 = (int) ((int64_t) h * (p + 1) / dep_k_gu_);
+        const int r0 = part_row(h, p, dep_k_gu_), r1 = part_row(h, p + 1, dep_k_gu_);
         SplitBufMulti& sb = split_multi_[(size_t) e];
         const NativeFmt* const nfmt = mjobs_[e].fmt != nullptr ? mjobs_[e].fmt : nfmt_;
         float* ff[MAXT];
@@ -1505,23 +1512,20 @@ void ExpertPool::dep_task(int i) {
             native_gu_rows_invariant(*nfmt, mjobs_[e].blob, mjobs_[e].nact, mjobs_[e].nt, ff, r0, r1);
         else
             native_gu_rows(*nfmt, mjobs_[e].blob, mjobs_[e].nact, mjobs_[e].nt, ff, r0, r1);
-        dep_[(size_t) e].gu_left.fetch_sub(1, std::memory_order_release);   // the rows above are visible to whoever sees the count reach 0
+        // the thread that ends the expert's last gate/up task quantizes the hidden rows at once: they are in its cache, and no down task waits longer
+        if (dep_[(size_t) e].gu_left.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            for (int t = 0; t < mjobs_[e].nt; ++t) native_quant_h(f, sb.ff[t], sb.hq[t]);
+            dep_[(size_t) e].quant.store(true, std::memory_order_release);
+        }
         return;
     }
     const int j = i - ngu;
     const int e = j / dep_k_dn_, p = j % dep_k_dn_;
     DepExpert& d = dep_[(size_t) e];
-    while (d.gu_left.load(std::memory_order_acquire) > 0) strata_cpu_pause();   // this expert's gate/up tasks all claimed earlier: one of them is running
-    int expect = 0;
     SplitBufMulti& sb = split_multi_[(size_t) e];
-    if (d.quant.compare_exchange_strong(expect, 1, std::memory_order_acquire)) {
-        for (int t = 0; t < mjobs_[e].nt; ++t) native_quant_h(f, sb.ff[t], sb.hq[t]);
-        d.quant.store(2, std::memory_order_release);
-    } else {
-        while (d.quant.load(std::memory_order_acquire) != 2) strata_cpu_pause();
-    }
+    while (!d.quant.load(std::memory_order_acquire)) strata_cpu_pause();   // this expert's gate/up tasks all claimed earlier: one of them is running
     const int h = (int) f.n_embd;
-    const int r0 = (int) ((int64_t) h * p / dep_k_dn_), r1 = (int) ((int64_t) h * (p + 1) / dep_k_dn_);
+    const int r0 = part_row(h, p, dep_k_dn_), r1 = part_row(h, p + 1, dep_k_dn_);
     const NativeFmt* const nfmt = mjobs_[e].fmt != nullptr ? mjobs_[e].fmt : nfmt_;
     const void* hq[MAXT];
     for (int t = 0; t < mjobs_[e].nt; ++t) hq[t] = sb.hq[t];
@@ -1651,7 +1655,7 @@ void ExpertPool::run_split_multi_native(const NativeFmt& f, ExpertJobMulti* jobs
             dep_k_dn_ = (std::max)(1, (std::min)((int) f.n_embd, (phase_tasks((int64_t) nb * f.n_embd) + nb - 1) / nb));
             for (int e = 0; e < nb; ++e) {
                 dep_[(size_t) e].gu_left.store(dep_k_gu_, std::memory_order_relaxed);
-                dep_[(size_t) e].quant.store(0, std::memory_order_relaxed);
+                dep_[(size_t) e].quant.store(false, std::memory_order_relaxed);
             }
             const auto a = std::chrono::steady_clock::now();
             run_phase(7, nb * (dep_k_gu_ + dep_k_dn_));

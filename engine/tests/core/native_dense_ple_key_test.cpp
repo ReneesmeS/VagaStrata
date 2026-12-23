@@ -51,13 +51,6 @@ const char* KEY = "blk.1.ple_key.weight";
 const char* QKV = "blk.0.attn_qkv.weight";
 constexpr uint64_t NE0 = 256, NE1 = 4;
 
-std::vector<fixture::Kv> arch_keys() {
-    return {fixture::str("general.architecture", "qwen4exp"), fixture::u32("qwen4exp.block_count", 48),
-            fixture::u32("qwen4exp.embedding_length", 2560), fixture::u32("qwen4exp.expert_count", 512),
-            fixture::u32("qwen4exp.expert_used_count", 10), fixture::u32("qwen4exp.attention.head_count", 24),
-            fixture::u32("qwen4exp.attention.head_count_kv", 2)};
-}
-
 // A shape-only quantized row (what iq_pack writes for a tensor the GGUF serves) and, with `bf16_key`, the key as a
 // raw BF16 row (index kind 4) in dense.bin.
 void write_pack(const fs::path& dir, bool bf16_key) {
@@ -112,7 +105,7 @@ int main() {
         const fs::path pack = tmp.path / "orca";
         write_pack(pack, true);
         const std::string shard = (tmp.path / "orca.gguf").string();
-        fixture::write(shard, arch_keys(), {{QKV, {NE0, NE1}, 8, 1}, {KEY, {NE0, NE1}, 18, 2}});
+        fixture::write(shard, fixture::arch_keys(), {{QKV, {NE0, NE1}, 8, 1}, {KEY, {NE0, NE1}, 18, 2}});
         int bits = 99;
         std::string err;
         check(WeightTable::index_code_bits(pack.string(), KEY, bits, err) && bits == 0, "index_code_bits: key row is 0");
@@ -141,7 +134,7 @@ int main() {
         const fs::path pack = tmp.path / "q8";
         write_pack(pack, false);
         const std::string shard = (tmp.path / "q8.gguf").string();
-        fixture::write(shard, arch_keys(), {{QKV, {NE0, NE1}, 8, 1}, {KEY, {NE0, NE1}, 8, 2}});
+        fixture::write(shard, fixture::arch_keys(), {{QKV, {NE0, NE1}, 8, 1}, {KEY, {NE0, NE1}, 8, 2}});
         Loaded l;
         load(pack, shard, l);
         check(l.ok, "the pack loads " + l.err);

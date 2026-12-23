@@ -1,4 +1,5 @@
-"""The GEN keys serve/server.py can send an engine, against the keys the all-cards split engine's parser (src/split/tools/sfnx.cpp, parse_gen) accepts.
+"""The GEN keys serve/server.py can send an engine, against the keys that the all-cards split engine accepted (the engine is
+removed; the server's part of it stays until step B2 of docs/ROADMAP.md).
 
 A key the split engine does not know ends the request with "GEN: unknown key ..." (an HTTP 503 in the middle of a reply: pen_from was found that way on the AMD package
 gate). Every key the server can send is classified here; a new one fails this test until it is sent to the split engine safely, dropped for it, or refused with a 400."""
@@ -41,12 +42,6 @@ def server_keys() -> set[str]:
     return keys
 
 
-def parser_keys() -> set[str]:
-    text = (ROOT.parent / "engine" / "src" / "split" / "tools" / "sfnx.cpp").read_text(encoding="utf-8")
-    body = text.split("static GenReq parse_gen", 1)[-1] if "static GenReq parse_gen" in text else text
-    return set(re.findall(r'k == "(\w+)"', body))
-
-
 class SplitGenKeys(unittest.TestCase):
     def test_every_key_the_server_can_send_is_classified(self):
         sent = server_keys()
@@ -64,22 +59,11 @@ class SplitGenKeys(unittest.TestCase):
         for key in ("loop_passes=1", "loop_cd_omega=0.5", "loop_cd_thinking=1"):
             self.assertIn(key, sent)
 
-    def test_hold_is_only_for_an_engine_that_says_hold_and_the_split_engine_never_does(self):
-        """The server sends `hold` only to an engine whose READY line says "hold" (the --batch slots: "holdb"); the split engine's READY line says neither, and
-        its parser does not know the key (it would end the request: "GEN: unknown key hold")."""
-        split = (ROOT.parent / "engine" / "src" / "split" / "tools" / "sfnx.cpp").read_text(encoding="utf-8")
-        readys = re.findall(r'say\("READY "[^;]*;', split)
-        self.assertTrue(readys, "the split engine's READY line is no longer found (update this test)")
-        for line in readys:
-            self.assertNotIn("hold", line)
-        self.assertNotIn("hold", parser_keys())
+    def test_hold_is_only_for_an_engine_that_says_hold(self):
+        """The server sends `hold` only to an engine whose READY line says "hold" (the --batch slots: "holdb")."""
         gen = (ROOT.parent / "engine" / "src" / "program" / "generate.cpp").read_text(encoding="utf-8")
-        self.assertIn('"READY %lld stop hold holdb\\n"', gen)      # the engine that does take it says both
+        self.assertIn('"READY %lld stop hold holdb\\n"', gen)      # the engine that takes it says both
         self.assertIn('"hold" in f[2:]', (ROOT / "serve" / "server.py").read_text(encoding="utf-8"))   # and the server reads the word, not the engine's name
-
-    def test_the_keys_sent_to_a_split_engine_are_accepted_by_its_parser(self):
-        parser = parser_keys()
-        self.assertEqual(sorted(ACCEPTED - parser), [], "a key the split engine is sent but its parse_gen does not know")
 
     def test_pen_from_is_not_sent_to_a_split_engine_and_is_to_the_others(self):
         from serve import server

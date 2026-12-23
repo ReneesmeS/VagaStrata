@@ -1924,6 +1924,7 @@ class OutputParser:
         self.recover = recover
         self.bare = False            # the call being read opened with <function= alone (no <tool_call> around it)
         self.rbare = False           # #5804: the call held in the reasoning ("rcall") opened with <function= alone
+        self.rinline = False         # VagaStrata: the calls in self.pending began right behind prose (#10174): they are acts only when no answer follows
         self.batch = False           # the call being finished is followed by another in the same wrapper
         self._final = False          # #4701: the turn has ended: a call held for what might follow it is decided now
         self._held = ""              # #5276/#5409: the end of a misspelt opener or a prefixed name still arriving (see _prefixed)
@@ -2156,6 +2157,24 @@ class OutputParser:
         inline code (`_in_code`)."""
         return not self.fence and not self.line.strip() and self.ticks % 2 == 0 and not self._in_indented_block()
 
+    def _inline_open(self, p: int):
+        """#10174 (recover): the `<tool_call>` at self.buf[p] stands in the middle of a line of the reasoning, and may still be the model's call: it is written
+        right behind its prose or behind a closed tag (`...in the tests:<tool_call>`, `<actokens>19</actokens><tool_call>`: a model that drops the line
+        break before its call), or after whitespace that follows a sentence's end (`.`, `:`, `!`, `?`).  Outside a code fence, inline code and an indented block, and the call's
+        own `<function=` must follow (a tag the prose only names is no call).  The other gates are the call's: a declared tool, closing tags,
+        nothing but whitespace or more calls after it, a natural stop (see `pending` and `finish`).  "A call mentioned in a sentence" (`I could run <tool_call>`: a word, then a
+        space) stays reasoning text.  -> True; False; None while what follows the tag has not arrived."""
+        snap = self._snap()
+        self._track(self.buf[:p])
+        line, in_code = self.line, self._in_code()
+        self._restore(snap)
+        if in_code or not line.strip():
+            return False
+        if line[-1:].isspace() and line.rstrip()[-1:] not in (".", ":", "!", "?"):
+            return False
+        kind = self._follower(self.buf[p + len(CALL_START):].lstrip())
+        return None if kind == "wait" else kind == "call"
+
     def _in_indented_block(self) -> bool:
         """#4703: the current line is part of an indented code block: four spaces or a tab, after a blank line or another such line."""
         return (self._prev_blank or self._indented) and self.line.startswith(("    ", "\t"))
@@ -2174,6 +2193,21 @@ class OutputParser:
         """The text so far leaves the next character inside a code fence, inline code or an indented code block."""
         return bool(self.fence) or (self.ticks + self.line.count("`")) % 2 == 1 or self._in_indented_block()
 
+    def _closing_quote(self, i: int, head: str) -> bool:
+        """VagaStrata: the quote character right before self.buf[i] closes a quotation.  An opening one (``expects `</think><tool_call>...` ``) quotes the tag
+        and the call after it: upstream's rule for PR #10195 took such a call for a real one, and a quoted command ran.  In doubt the answer is False: the
+        text then stays reasoning, as before that rule."""
+        quote, prev = head[-1:], head[-2:-1]
+        if not prev.strip() or prev in "([{":
+            return False                                       # after a space, a bracket or at the line's start: an opening quote
+        if quote == "`":
+            snap = self._snap()
+            self._track(self.buf[:i])
+            inside = self._in_code()
+            self._restore(snap)
+            return not inside
+        return quote == "'" or head.count(quote) % 2 == 0      # an apostrophe is no quote, so a single quote is not counted
+
     def _quoted_think_end(self, i: int) -> bool | None:
         """#537: the `</think>` at self.buf[i] is the model quoting the tag while it thinks, not the end of the
         thinking: written right after an OPENING quote or backtick and followed by anything but a line break, as in
@@ -2184,10 +2218,33 @@ class OutputParser:
         head = self.line + self.buf[:i]
         before = self.buf[i - 1] if i else self.line[-1:]
         after = self.buf[i + len(THINK_END):]
+        if self.schemas and after and before in ('"', "'", "`") and self._closing_quote(i, head):
+            # PR #10195: a call glued to the tag (`...code;` + tag + `<tool_call>` + `<function=`) is the real end of the thinking, not a quote of the tag:
+            # the span before it is closed, and the model went on to its call.  A partial opener is held until the next characters show whether it is one.
+            if after.startswith(CALL_START):
+                kind = self._follower(after[len(CALL_START):].lstrip())
+                if kind == "wait":
+                    return None
+                if kind == "call":
+                    return False
+            elif CALL_START.startswith(after):
+                return None
+        if before == "`" and len(head) - len(head.rstrip("`")) >= 3:
+            # EMPTY-0229: three backticks or more right before the tag are a code fence the model closed (a draft block in the thinking, then
+            # `</think>` glued to its fence, then the answer: GSQ-RCO-IQ3_XXS writes "```</think>```python ..." in about a quarter of the turns), not
+            # an inline quote of the tag.  Quoting the tag in inline code is one backtick; the old pair rule made the answer reasoning and the reply empty.
+            return False
         if before not in ('"', "'", "`"):
             # #6218: a backtick span the model opened (an odd count in the paragraph so far) that the tag sits inside, written on its own line:
             # "the marker `" + line break + tag + line break + "`" - the backtick after the tag closes the span the tag is quoted in
-            if (head.rstrip().endswith("`") or not head.strip()) and (self.ticks + head.count("`")) % 2 == 1:
+            # EMPTY-0229: the parity is taken from the tracked state, as `_in_code` does, not from the backticks of `head`: a delta that holds a closing
+            # fence, the tag on the next line and the answer (several tokens at once, MTP drafts) counted that fence's three backticks as an open span
+            # when the fence's own opener had gone out in an earlier delta, and the thinking never ended (the same text in one piece, or token by token, ended it).
+            snap = self._snap()
+            self._track(self.buf[:i])
+            line_now, ticks_now = self.line, self.ticks
+            self._restore(snap)
+            if (line_now.rstrip().endswith("`") or not line_now.strip()) and (ticks_now + line_now.count("`")) % 2 == 1:
                 if not after.strip():
                     return None
                 return after.lstrip().startswith("`")
@@ -2229,7 +2286,7 @@ class OutputParser:
                     self.refused += 1
                 if raw:
                     out.append(Event("reasoning", self._track(raw)))
-        self.pending = []
+        self.pending, self.rinline = [], False
         return out
 
     def _reset_scan(self):
@@ -2673,7 +2730,9 @@ class OutputParser:
                             return out
                         self.state, self.rbare = "rcall", True
                     elif self.buf.startswith(THINK_END):
-                        out += self._release(True)
+                        if self.rinline and not self.buf[len(THINK_END):].strip():
+                            return out               # held: an answer after the thinking means that the call was an example in the prose
+                        out += self._release(not self.rinline)
                     elif CALL_START.startswith(self.buf) or THINK_END.startswith(self.buf) \
                             or (bare is None and self.recover and self.schemas and FUNC_START.startswith(self.buf)):
                         return out
@@ -2690,14 +2749,19 @@ class OutputParser:
                         self.buf = self.buf[bare[0]:]
                     if not bare[1]:                  # the name has not arrived: held
                         return out
-                    self.state, self.rbare = "rcall", True
+                    self.state, self.rbare, self.rinline = "rcall", True, False
                     continue
                 if tool >= 0 and (i < 0 or tool < i):
+                    inline = False
+                    if self.recover and not self._ok_at(tool):
+                        inline = self._inline_open(tool)      # #10174: a call written right behind prose, on the same line
+                        if inline is None:
+                            return out                        # held, prose and tag, until its `<function=` has arrived
                     if tool:
                         out.append(Event("reasoning", self._track(self.buf[:tool])))
-                    if self._opener_ok():
+                    if inline or self._opener_ok():
                         self.buf = self.buf[tool:]
-                        self.state = "rcall"
+                        self.state, self.rinline = "rcall", inline
                     else:                            # mid-sentence, in a fence or in inline code: a quote
                         out.append(Event("reasoning", self._track(CALL_START)))
                         self.buf = self.buf[tool + len(CALL_START):]
@@ -3045,7 +3109,10 @@ class OutputParser:
                 except ValueError:
                     pass
         if self.pending:
-            out += self._release(reason in (None, "stop") and self.state == "reasoning" and not self.buf)
+            ended = self.rinline and self.buf.startswith(THINK_END) and not self.buf[len(THINK_END):].strip()
+            out += self._release(reason in (None, "stop") and self.state == "reasoning" and (ended or not self.buf))
+            if ended:
+                out += self.feed("")                # the `</think>` that waited with the call
         if self.state == "call" and self.bare and function_end(self.buf) >= 0:
             i = function_end(self.buf)          # recover: a bare call is whole at its </function>
             body, rest = self.buf[:i], self.buf[i:].strip()

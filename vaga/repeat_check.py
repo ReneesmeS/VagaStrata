@@ -4,7 +4,7 @@
 Usage (from the repository folder, with the .venv Python):
 
     python vaga/repeat_check.py --config <run config> --label <name> [--prompt 43] [--times 3] [--max-new 8]
-           [--drop-arg=--mtp] [--set-arg=--prompt-cache=0] [--env STRATA_PREFILL_CPU_SHARE=0]
+           [--drop-arg=--draft] [--set-arg=--prompt-cache=0] [--env STRATA_PREFILL_CPU_SHARE=0]
            [--out research/data/repeat.jsonl]
 
 A repeatable engine gives the same tokens and the same log probabilities in each request. The script shows the

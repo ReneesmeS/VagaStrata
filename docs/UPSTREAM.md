@@ -61,9 +61,9 @@ This repository does not contain upstream's history. To review and port:
 4. Solve the conflicts:
    - A file that we removed (for example `docs/SETTINGS.md`, or a file in `engine/src/q4lite` or
      `terminal/tools/image`): remove it again with `git rm`.
-   - The settings register (`terminal/data/settings-register.json`): keep our version. Add a new switch by hand only
-     if our code reads it: copy its entry from upstream's register. `tools/test_settings_register.py` names each
-     switch that our code reads and the register does not list.
+   - The settings register (`terminal/data/settings-register.json`): keep our version. After the port, make it again
+     from our code with `python tools/settings_register.py --no-git`. Give each new entry a status: copy it from
+     upstream's register. `tools/test_settings_register.py` names each entry without a status.
    - Code: solve it by hand. Git records each solution (`rerere`), so the same conflict solves itself next time.
 5. Build. Then run the checks of decision D-016: the benchmark, the yardstick if the output can change, and the
    server check for a change in the server.

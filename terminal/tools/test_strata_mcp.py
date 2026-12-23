@@ -26,6 +26,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(1, str(HERE.parent))   # strata_control, as pytest's rootdir gives it, also when the file is run directly (#4906)
 import strata_mcp as M  # noqa: E402
+from tests.sparse import sparse_file  # noqa: E402
 
 FAKE_SETUP = r'''
 import json, sys, time
@@ -1356,13 +1357,7 @@ class DraftLayerAndCancel(unittest.TestCase):
 class LocalFilesOnDiskTest(unittest.TestCase):
     """Models/inkling-2-mini/Inkling-2-Mini-SQv2-20.strata dropped into the models folder is recognized before any run config exists."""
 
-    @staticmethod
-    def _sparse_file(path: Path, size: int) -> None:
-        path.write_bytes(b"")
-        if M.WIN:
-            subprocess.run(["fsutil", "sparse", "setflag", str(path)], capture_output=True)
-        with open(path, "r+b") as f:
-            f.truncate(size)
+    _sparse_file = staticmethod(sparse_file)
 
     def test_sqv2_20_recognized_without_run_config(self):
         from strata_control import inkling_family

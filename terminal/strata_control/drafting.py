@@ -1919,6 +1919,9 @@ def apply(cfg: dict[str, Any], *, klass: str = "other", data_dir: str | Path | N
     args = [str(a) for a in cfg.get("args") or []]
     if cfg.get("split_engine_note") and _flag_value(args, "--draft") == "dflash2":   # the all-cards split engine started with DFlash2 as its drafter (split_engine.split_config): its flags are its own, nothing is added or taken out
         return Decision("dflash2", "dflash2")
+    if (re.match(r"qwen4-35b-a3b(?:$|[-_.])", str(cfg.get("model_name") or ""), re.I) and _flag_value(args, "--draft") == "dflash2"
+            and _flag_value(args, "--draft-model") and normalize(cfg.get("drafting")) in ("auto", "dflash2")):
+        return Decision("dflash2", "dflash2", flags=("--draft", "dflash2"))     # a Qwen4 run config that names the drafter and its file: its options are its own too
     mine = cfg.get("user_args") or []
     pinned_pack = _flag_value(mine, "--draft-model")     # the person's own drafter file, in either place: the config's keys or --draft-model in user_args
     name = cfg.get("model_name")

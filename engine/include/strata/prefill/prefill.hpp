@@ -246,10 +246,16 @@ public:
     /// mean of the hc streams) for the prompt rows at positions >= `first_pos`, at most `cap_rows` rows per chunk (a staging buffer of
     /// cap_rows x layers x n_embd floats is allocated at the first chunk).  After each chunk that has such rows, on_taps(taps
     /// [rows][layers][n_embd] device, rows, first position, err) runs with the stream synchronized.  clear_taps frees the staging.
-    void set_taps(const std::vector<int>& layers, int64_t first_pos, int64_t cap_rows) { tap_layers_ = layers; tap_first_ = first_pos; tap_cap_ = cap_rows; }
+    void set_taps(const std::vector<int>& layers, int64_t first_pos, int64_t cap_rows, bool block_input = false) {
+        tap_layers_ = layers; tap_first_ = first_pos; tap_cap_ = cap_rows; tap_block_ = block_input;
+    }
     void clear_taps();
+    /// One card: the staging is a buffer of the chunk's layout, so a prompt borrows its room and the expert cache keeps it the rest
+    /// of the time.  `floats` = layers x n_embd (0: its own allocation).  Set before any `bytes_needed`.
+    static void set_tap_width(int64_t floats);
+    static int64_t tap_mib(int64_t chunk);   ///< what they take in a chunk's buffers
     /// Allocate the staging now (serve: so a request never fails on it): `cap_rows` rows of `layers` x `n_embd` floats.  False: the card has no room.
-    bool reserve_taps(const std::vector<int>& layers, int64_t cap_rows, int64_t n_embd, std::string& err);
+    bool reserve_taps(const std::vector<int>& layers, int64_t cap_rows, int64_t n_embd, std::string& err, bool block_input = false);
     std::function<bool(const float* taps, int64_t rows, int64_t pos0, std::string& err)> on_taps;
 
     /// Layer split: called by every stage when it has read a chunk, with the position reached, while its own state
@@ -265,9 +271,9 @@ public:
     /// says how many of the run's tokens that is (-1 when the run read them all).  A read beside the batch slots
     /// (STRATA_PIPED_CONCURRENT) gives way to a waiting shorter request there.
     std::function<bool()> stop_at_chunk;
-    /// 149-prefetch (STRATA_RAM_ADAPT2): a layer's routed expert ids (T x k, -1 = none) after the prompt path downloaded them
-    /// for its grouping on the host; a policy may count them. Not called on the paths that keep the ids on the GPU.
-    std::function<void(int64_t layer, const int32_t* ids, int64_t n)> on_routes;
+    /// A layer's routing in a chunk: `rows[e]` of the chunk's rows (T x k) went to expert e.  Called on the thread of `run`,
+    /// layer by layer or for all layers at the chunk's end.
+    std::function<void(int64_t layer, const int32_t* rows)> on_routes;
     int64_t stopped_at() const { return stopped_at_; }
     /// KVA: the end of the positions the last run approximated (they are a prefix: chunks from the run's first position
     /// on), i.e. the first position whose final rows are real; 0 when that run approximated nothing.  Raised chunk by
@@ -396,6 +402,7 @@ private:
     bool drain_pipeline(std::string& err);
 
     int64_t stage_lb_ = 0, stage_le_ = -1;
+    bool tap_block_ = false;
     std::vector<int> tap_layers_;
     std::vector<int> tap_local_;                  ///< the tapped layers this stage runs (run)
     int64_t tap_first_ = 0, tap_cap_ = 0;

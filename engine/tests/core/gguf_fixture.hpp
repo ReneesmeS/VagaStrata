@@ -80,6 +80,15 @@ struct Written {
 };
 
 /// Writes `path`; `cut` bytes are dropped from the end (a truncated download).
+/// The metadata that each qwen4exp file must have, with the shape that this build is compiled for.
+inline std::vector<Kv> arch_keys() {
+    const auto& g = strata::core::kCompiledGeometry;
+    return {str("general.architecture", "qwen4exp"), u32("qwen4exp.block_count", (uint64_t) g.n_layers),
+            u32("qwen4exp.embedding_length", (uint64_t) g.n_embd), u32("qwen4exp.expert_count", (uint64_t) g.n_expert),
+            u32("qwen4exp.expert_used_count", (uint64_t) g.n_expert_used), u32("qwen4exp.attention.head_count", (uint64_t) g.n_head),
+            u32("qwen4exp.attention.head_count_kv", (uint64_t) g.n_head_kv)};
+}
+
 inline Written write(const std::filesystem::path& path, const std::vector<Kv>& kv, const std::vector<Tensor>& ts,
                      uint64_t cut = 0) {
     std::vector<uint8_t> b;

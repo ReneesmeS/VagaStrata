@@ -15,5 +15,6 @@ This folder holds the tools of this fork. Upstream does not have this folder.
 | `server_check.py` | Check a running server: effort levels, a known answer, a long prompt |
 | `quality_check.py` | Compare the answers of two engines on 8 chat prompts (near-tie test); `--a-set-arg` and `--b-set-arg` change a copy of a run config |
 | `repeat_check.py` | Ask one server the same prompt several times: are the tokens and log probabilities repeatable? |
+| `test_cpu.cmd` | Build and run the CPU tests of the engine: the CPU kernels against ggml, bit for bit ([docs/BUILD.md](../docs/BUILD.md)) |
 | `build_vision.cmd` | Build the picture reader `vagastrata-vision.exe` (`build\vaga-vision\bin`) |
 | `yardstick.py` | Upstream's quality yardstick: top-1 agreement, KL and perplexity on 5 texts against a reference run |

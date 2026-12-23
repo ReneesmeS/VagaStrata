@@ -20,6 +20,7 @@ Run the commands from the repository folder. The Python environment is `.venv` (
 | Task | Command |
 |---|---|
 | Build the engine | `vaga\build.cmd` (the result is `build\vaga-q4_lite\vagastrata.exe`; see [docs/BUILD.md](docs/BUILD.md)) |
+| CPU tests of the engine | `vaga\test_cpu.cmd` (also `vaga\test_cpu.cmd "dot\|quant"`; see [docs/BUILD.md](docs/BUILD.md)) |
 | Python checks | `.venv\Scripts\python.exe tools\check --only py-serve` (also `py-tools` and `py-tests`) |
 | Benchmark | `.venv\Scripts\python.exe vaga\bench.py --config <run config> --label <label>` |
 | Compare two labels | `.venv\Scripts\python.exe vaga\bench_compare.py --a <label A> --b <label B>` |
@@ -51,16 +52,20 @@ Run the commands from the repository folder. The Python environment is `.venv` (
    **[C]** and estimates **[E]**.
 7. **A switch for an experiment has a time limit** of about two weeks (decision D-009). Name it in the experiment file.
 8. **Protect the test machine.** Run one engine at a time. Before a run, make sure that about 24 GB of RAM is free
-   (with the KV cache in RAM, the lowest free RAM is about 21 GiB below that at the start; EXP-0019).
-   `vaga/bench.py` stops the engine when free RAM falls below 1.5 GiB.
+   (the engine page-locks up to 16 GiB; with 20.5 GiB free at the start, 3.5 GiB stayed free; EXP-0032).
+   `vaga/bench.py` stops the engine when free RAM falls below 1.5 GiB. Other programs can run on the machine: before a
+   test, a build or a benchmark, look for running builds and for free CPU, RAM and GPU. The benchmark tools do that
+   check, and they repeat a run that other programs disturbed.
 9. **Do not change files outside the repository** (run configs, launchers) without the agreement of the person who
    uses the machine.
 10. **Commit messages are technical:** what changed and why. Credit upstream authors by user name and pull request.
 11. **Protect the hardware** (decision D-012). Download a model one time and record it in `research/models.md`;
     never delete a model and download it again. Read model files in place; do not write copies. Check the free
     disk before a write of more than 1 GB, and keep 15% of the SSD free. Prefer incremental builds and the checks
-    that match the change (decision D-016); run the full Python check (about 1 hour) only after a change to many
-    Python parts (decision D-018). Keep benchmark runs short.
+    that match the change (decision D-016); run the full Python check (about 1 hour, or 10 minutes in parallel parts
+    with `--shard`) only after a change to many Python parts (decision D-018). Keep benchmark runs short. A test must
+    not write large files: `tools/check` shows what each step wrote, and `terminal/tests/sparse.py` makes a file that
+    has only a length (on Windows, Python's `truncate()` writes every zero).
 12. **Quality before speed** (decisions D-013 and D-014). A change that can alter the output needs a measurement
     with the yardstick (`vaga/yardstick.py`: top-1 agreement, KL, perplexity) and the agreement of the person who
     uses the machine. Evaluate the numbers with the speed gain: a KL above 0 alone is not a reason to reject.

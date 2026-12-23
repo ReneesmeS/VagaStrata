@@ -301,6 +301,8 @@ public:
     virtual bool read_ahead_open() const { return true; }
     /// 0.2.0: the source the Linux file-tier defaults apply to (the GGUF read in place); STRATA_COLD_OVERLAP's default
     virtual bool linux_file_defaults() const { return false; }
+    /// Zero-copy GGUF-in-place defaults (true on Linux and Windows for mapped GGUF shards).
+    virtual bool zc_file_defaults() const { return linux_file_defaults(); }
     /// 149-cold STRATA_COLD_OVERLAP=3: the last prefetch_begin left this expert unstaged because the page cache holds
     /// all of it (the GGUF read in place): its gate, up and down rows in the mapping.  False: ask `blob`.
     virtual bool zc_roles(int64_t layer, int64_t expert, const uint8_t** p) { (void) layer; (void) expert; (void) p; return false; }
@@ -358,6 +360,8 @@ public:
     int64_t predicted() const { return predicted_.load(std::memory_order_relaxed); }
     int64_t skipped() const { return skipped_.load(std::memory_order_relaxed); }
     double busy_ms() const { return (double) busy_us_.load(std::memory_order_relaxed) / 1000.0; }
+    /// The part of busy_ms() in the source's `warm` calls (on Windows: the page requests), EXP-0025.
+    double warm_ms() const { return (double) warm_us_.load(std::memory_order_relaxed) / 1000.0; }
 
 private:
     void run();
@@ -380,6 +384,7 @@ private:
     std::vector<float> work_x_;      ///< worker's active copy while busy_ == true
     std::atomic<int64_t> predicted_{0}, skipped_{0};
     std::atomic<uint64_t> busy_us_{0};
+    std::atomic<uint64_t> warm_us_{0};
     // STRATA_LOOKAHEAD_STATS
     bool stats_on_ = false;
     int64_t words_ = 0;
@@ -875,32 +880,25 @@ public:
     /// The compact copy's blob of `(layer, expert)`, or null; not counted as a read (any thread).
     const uint8_t* resident_blob(int64_t layer, int64_t expert) const;
     int64_t exchanges() const { return exchanges_; }
-    /// STRATA_RAM_ADAPT: the compact copy gives `out`'s place to `in`, read from the file, so the RAM tier can follow
-    /// the conversation as the VRAM tier does.  Both are experts of `layer` (one blob size), `out` is held by the copy
-    /// and `in` is not, no exchange is staged, and nothing may be reading `out`'s blob: the caller's thread, between
-    /// windows, with no adaptive round in flight.  A failed read leaves the copy as it was.  Not with
-    /// STRATA_EXCHANGE_ROTATE (false, nothing changes).
-    bool replace_resident(int64_t layer, int64_t in, int64_t out);
-    /// STRATA_RAM_ADAPT: the same move as replace_resident, but `in` is copied out of the finished stage buffer
-    /// a demand read left it in (no file read).  False, nothing changed, when `in` is not staged or still filling.
-    bool replace_resident_staged(int64_t layer, int64_t in, int64_t out);
-    int64_t ram_adapts() const { return ram_adapts_; }
-    int64_t ram_staged() const { return ram_staged_; }   ///< of ram_adapts(): copied out of a stage buffer
-    // ---- 149-prefetch (STRATA_RAM_ADAPT2): the same promotion, staged.  `ram_stage` queues the read of `in` on an I/O thread
-    // (false: already queued, the queue is full, or no compact copy); `ram_install` - called by the decode thread at a window
-    // boundary, when no window reads the RAM copy - puts every read that has landed into `out`'s place, unless the GPU tier
-    // took `in` or `out` meanwhile (`host_res`: the residency table, n_expert per layer) or the copy no longer fits.
-    bool ram_stage(int64_t layer, int64_t in, int64_t out);
-    int64_t ram_install(const int32_t* host_res, int64_t n_expert);
-    bool ram_queued(int64_t layer, int64_t expert) const;   ///< `expert` is the `in` or `out` of a staged promotion
-    int64_t ram_staged_reads() const { return ram_staged_reads_.load(std::memory_order_relaxed); }
-    int64_t ram_install_skips() const { return ram_install_skips_.load(std::memory_order_relaxed); }
-    int64_t ram_install_gpu() const { return ram_install_gpu_.load(std::memory_order_relaxed); }   ///< skipped: the GPU tier took in or out
-    /// Where an expert outside the GPU is now: 0 the RAM copy, 1 the files with its pages in the page cache, 2 the files, cold
-    /// (Linux: four sampled pages; elsewhere 2).
-    int tier_of(int64_t layer, int64_t expert) const;
-    uint64_t blob_bytes(int64_t layer) const {
-        return layer >= 0 && (size_t) layer < layer_blob_bytes_.size() ? layer_blob_bytes_[(size_t) layer] : 0;
+    /// The RAM copy follows the use (ram_copy_rules.hpp): a place changes its owner in two steps, so that no index entry points
+    /// at bytes that change.  `vacate` takes `out` out of the copy (the model file has it) and gives its place.  The caller fills
+    /// the place, and `occupy` makes it the expert's.  Both on the decode thread, with no window in flight and no exchange staged.
+    /// `vacate` needs `pinned(layer, out)`.
+    uint8_t* vacate(int64_t layer, int64_t out);
+    void occupy(int64_t layer, int64_t in, const uint8_t* place);
+    int64_t ram_moves() const { return ram_moves_; }   ///< experts that took a place by vacate / occupy
+    /// Windows: the copy is page-locked in pieces of about 1 GiB, so that a part of it can go back to other programs while the
+    /// engine runs (RamCopyFollower).  Empty: one block, as before.
+    struct Piece { uint8_t* at = nullptr; const uint8_t* device = nullptr; uint64_t bytes = 0; bool registered = false; };
+    const std::vector<Piece>& pieces() const { return pieces_; }
+    int piece_of(int64_t layer, int64_t expert) const;   ///< the piece with the expert's place, -1: it has none
+    /// Frees a piece: its experts come from the model file from now on.  On the decode thread, with no window and no copy in flight.
+    void drop_piece(int piece);
+    /// One more piece; its places are nobody's.  False: Windows or the limit of page-locked memory has no room for it.
+    bool add_piece(uint64_t bytes);
+    /// There is a copy, and neither the exchange rotation nor the Foresight swap space keeps a map of its places.
+    bool places_can_move() const {
+        return complement_ready() && !exchange_storage_.active() && fs_swap_.load(std::memory_order_acquire) == nullptr;
     }
     bool exchange_rotation() const { return exchange_storage_.active(); }
     uint64_t rotated_exchanges() const { return exchange_storage_.exchanges(); }
@@ -908,6 +906,10 @@ public:
     /// With the compact copy ready: blobs read from the mapped file since (what the plain mmap mode may read from
     /// the SSD).  0 in a steady resident mode; lend-region experts that did not fit the RAM count here.
     int64_t file_reads() const { return file_reads_.load(std::memory_order_relaxed); }
+    /// VagaStrata (EXP-0027): those of file_reads() that the CPU pool computed from the mapping (zero copy), and their bytes.  file_ms() and
+    /// file_blob_bytes() count only the copies into stage buffers.
+    int64_t zc_reads() const { return zc_reads_.load(std::memory_order_relaxed); }
+    uint64_t zc_bytes() const { return zc_bytes_.load(std::memory_order_relaxed); }
     /// CS-T per-tier counters: blobs served from the RAM copy, and the bytes read from the mapped files (the blobs
     /// `file_reads` counts, plus the prompt path's copies of them).
     int64_t ram_reads() const { return ram_reads_.load(std::memory_order_relaxed); }
@@ -984,6 +986,9 @@ public:
     /// Windows, opt-in with STRATA_FILE_RELEASE=1: trim the file mapping's full pages after their expert reaches
     /// VRAM. Never touches the resident complement or staging buffers. Disabled by default.
     uint64_t release(int64_t layer, int64_t expert) override;
+    /// The experts (layer * experts + expert) that the CPU kernels read from the mapping since the last call: their pages
+    /// stay in the working set, where Windows does not count them as free RAM, until `release`.
+    std::vector<int64_t> take_mapped_reads() { return std::exchange(zc_read_, {}); }
     bool pinned(int64_t layer, int64_t expert) const override;
     const uint8_t* device_alias(int64_t layer, int64_t expert) const override;
     bool pcie_layer(int64_t layer) const override;
@@ -1011,7 +1016,9 @@ public:
     bool io_sched() const { return io_sched_; }
     bool wants_scores() const override { return io_sched_ && io_pf_; }
     /// Not when the reads are unbuffered: the warmed pages would be read through the file cache, a second time.
-    bool warms() const override { return (!role_ptr_.empty() || io_pf_) && direct_.empty(); }
+    /// The startup's unbuffered handles (begin_startup_unbuffered) do not count: they close before the first decode
+    /// window, and the look-ahead is started while they are open (EXP-0024: it never started in the RAM copy mode).
+    bool warms() const override { return (!role_ptr_.empty() || io_pf_) && (direct_.empty() || startup_ub_); }
     /// Of the blobs the file tier read for the decode, how many had been warmed for their layer beforehand.
     int64_t warmed_hits() const { return warm_hits_.load(std::memory_order_relaxed); }
     int64_t warmed() const { return warm_count_.load(std::memory_order_relaxed); }
@@ -1075,6 +1082,7 @@ private:
     void claim_todo(int64_t layer, const int64_t* experts, int64_t n, std::vector<Fill>& todo, uint8_t* pending,
                     bool zc = false);
     std::vector<int64_t> zc_keys_;   ///< 149-cold mode 3: the keys the last prefetch_begin left in the mapping
+    std::vector<int64_t> zc_read_;   ///< take_mapped_reads (at most 4,096: nobody takes them without the asynchronous tier)
 public:
     /// 149 STRATA_IO_PF_GATE=1 (with STRATA_IO_PREFETCH=1): the decode's read-ahead and its pread demand reads run only
     /// while the page cache can hold enough of the file tier: (the memory available, cgroup limits included, + the
@@ -1093,6 +1101,9 @@ public:
     bool read_ahead_open() const override { return gate_open(); }
 #if defined(__linux__)
     bool linux_file_defaults() const override { return !role_ptr_.empty(); }   // the GGUF in place only (measured)
+#endif
+#if defined(_WIN32)
+    bool zc_file_defaults() const override { return !role_ptr_.empty() && !unmapped_ && direct_.empty(); }
 #endif
     /// 0.2.1: io prefetch + the decode gate by default also for an experts.bin pack (zero-copy is moot there: its blob is one
     /// contiguous range the kernels already read from the mapping; the COLD_OVERLAP default stays with the GGUF in place).
@@ -1205,20 +1216,7 @@ private:
     std::unordered_map<int64_t, size_t> stage_of_;
     uint64_t stage_blob_ = 0;
     uint64_t stage_seq_ = 0;
-    int64_t ram_adapts_ = 0;                  ///< replace_resident(_staged): experts moved into the compact copy
-    int64_t ram_staged_ = 0;                  ///< replace_resident_staged: of those, copied out of a stage buffer
-    std::vector<uint8_t> ram_adapt_buf_;      ///< ...one blob, read here before it replaces another
-    // 149-prefetch: the staged promotions (ram_stage / ram_install)
-    struct RamJob { int64_t layer, in, out; std::vector<uint8_t> buf; int state; };   ///< state 0 queued, 1 reading, 2 landed, 3 failed
-    mutable std::mutex ram_mu_;
-    std::condition_variable ram_cv_;
-    std::deque<std::unique_ptr<RamJob>> ram_jobs_;
-    std::thread ram_thread_;
-    bool ram_quit_ = false;
-    std::atomic<int64_t> ram_staged_reads_{0}, ram_install_skips_{0}, ram_install_gpu_{0};
-    bool install_resident(int64_t layer, int64_t in, int64_t out, const uint8_t* src);   ///< the second half of replace_resident
-    void ram_worker();
-    void ram_stop();
+    int64_t ram_moves_ = 0;                   ///< occupy
     uint64_t epoch_ = 0;
     int64_t last_layer_ = -1;
     bool stage_grew_ = false;
@@ -1277,6 +1275,11 @@ private:
     uint64_t cached_bytes(int64_t layer, int64_t expert, uint64_t& total, bool exact = true) const;
     void io_worker();
     void io_enqueue(int64_t layer, int64_t expert, bool ahead = false);   ///< ahead: a prediction (warm), not a layer's demand
+    /// Windows: an expert of the GGUF in place, read with buffered, positional ReadFile calls on file handles of the calling
+    /// thread (EXP-0025).  The pages go through the file cache, not into the engine's working set, and no page fault is taken for
+    /// each 4 KiB.  False: not read (the caller copies from the mapping).
+    bool read_cached(int64_t layer, int64_t expert, uint8_t* dst) const;
+    uint64_t files_id_ = 0;                           ///< of the open files (read_cached: the handles of a closed source are not used)
     static constexpr int32_t kIoAhead = 1 << 30;      ///< io_q_: the expert field's flag for a prediction
     void io_stop();
     const uint8_t* io_blob(int64_t layer, int64_t expert);
@@ -1290,7 +1293,8 @@ private:
     const uint8_t* complement_host_ = nullptr;
     const uint8_t* complement_device_ = nullptr;
     uint64_t complement_bytes_ = 0;
-    std::vector<uint64_t> complement_offsets_;
+    std::vector<uint64_t> complement_offsets_;   ///< from complement_host_; in pieces: the distance to it (it may wrap)
+    std::vector<Piece> pieces_;
     detail::ExchangeStorage exchange_storage_; // authoritative when active; original arenas still own memory
     bool complement_pinned_ = false;
     bool complement_partial_ = false;         ///< CS-T: only the first complement_pin_limit_ bytes are registered
@@ -1314,6 +1318,8 @@ private:
     int64_t xstage_cap_ = 0;
     uint64_t xstage_blob_ = 0;
     int64_t exchanges_ = 0;
+    std::atomic<int64_t> zc_reads_{0};
+    std::atomic<uint64_t> zc_bytes_{0};
     std::atomic<int64_t> file_reads_{0};
     std::atomic<int64_t> reads_{0};   ///< (a counter only; two threads can read blobs at once)
 #if defined(_WIN32)

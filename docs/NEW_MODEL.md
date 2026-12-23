@@ -12,7 +12,7 @@ Follow the steps in order. Use the first path in step 2 that fits the model.
 5. Estimate the memory:
    - VRAM is 8 GB. The weights that each token uses, the KV cache at your context and about 1 GB of work buffers
      must fit there, or the engine streams them.
-   - RAM is 32 GB. Keep about 4 GiB free for Windows. A MoE model can keep its experts in RAM.
+   - RAM is 32 GB. Keep about 5 GiB free for Windows. A MoE model can keep its experts in RAM.
    - A dense model that does not fit in VRAM runs much slower, because each token must read every weight.
 
 ## 2. Choose the path

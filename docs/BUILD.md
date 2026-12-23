@@ -58,5 +58,9 @@ Measured on an Intel Core Ultra 7 251HX with 32 GB of RAM:
 
 - Python tools and server: `.venv\Scripts\python.exe tools\check --only py-serve` (also `py-tools`, `py-tests`).
   Install the test packages first: `uv pip install --python .venv\Scripts\python.exe -r terminal\requirements-dev.txt`.
-- Engine unit tests: configure with `-DSTRATA_BUILD_TESTS=ON`, build, then run `ctest` in the build folder.
-  A build with tests takes much longer, because it also builds ggml as the reference.
+- CPU tests of the engine: `vaga\test_cpu.cmd [name pattern]`. The script builds the CPU parts and their tests in
+  `build\vaga-tests` (about 640 MB) and runs them: 197 tests in about 3 minutes. They need no GPU and no download; two
+  tests need a model pack and are skipped without it. They compare the CPU kernels with ggml bit for bit; the reference
+  is `engine/third_party/strata-ggml`. The engine program contains no ggml.
+- GPU tests: configure the engine with `-DSTRATA_BUILD_TESTS=ON`, build, then run `ctest` in the build folder. We do not
+  run them regularly.

@@ -1,8 +1,7 @@
 # Strata Engine - top-level build.
 #
-# One project builds the engine for every backend: CUDA (STRATA_ENABLE_CUDA), HIP (STRATA_ENABLE_HIP; the layer-split
-# engine is the STRATA_BUILD_SPLIT option), the CPU-only build, and the test
-# programs.  The Intel Arc (SYCL) engine is a separate project in sycl/ (STRATA_ENABLE_SYCL), and the Metal engine
+# One project builds the engine for every backend: CUDA (STRATA_ENABLE_CUDA), HIP (STRATA_ENABLE_HIP), the CPU-only
+# build, and the test programs.  The Intel Arc (SYCL) engine is a separate project in sycl/ (STRATA_ENABLE_SYCL), and the Metal engine
 # one in metal/.  CMakePresets.json has the CPU check preset (`cmake --preset cpu-check`) and the compile-only
 # backend presets used by tools/check and the CI workflows; the release scripts in packaging/ pass their own flags.
 #
@@ -22,7 +21,6 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/backends/clean_p2_neon.cmake)   # arm6
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/backends/cuda.cmake)        # NVIDIA: toolchain, Strata's prompt kernels (strata_pf_own)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/backends/hip.cmake)         # AMD: gfx906 compat, Strata's prompt kernels on HIP
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/strata_gpu_engine.cmake)    # the GPU engine both of them build
-include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/backends/mgpu.cmake)        # strata_mgpu: the shared multi-GPU layer (topology probe, planner, transports), P0
 # VagaStrata: the SYCL (Intel Arc) and Metal engines are removed (docs/DECISIONS.md D-002).
 add_compile_definitions(STRATA_VERSION="${PROJECT_VERSION}")
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/strata_symbols.cmake)   # -DSTRATA_KEEP_SYMBOLS=ON: host debug information, same machine code (release scripts keep the symbol files)
@@ -314,6 +312,10 @@ if(STRATA_BUILD_TESTS)
   add_executable(kv_grow_rules_test tests/core/kv_grow_rules_test.cpp)
   target_include_directories(kv_grow_rules_test PRIVATE include)
   add_test(NAME kv_grow_rules_test COMMAND kv_grow_rules_test)
+  # which experts the RAM copy holds: the places for the experts of borrowed VRAM slots and for the most used ones (no GPU)
+  add_executable(ram_copy_rules_test tests/core/ram_copy_rules_test.cpp)
+  target_include_directories(ram_copy_rules_test PRIVATE include)
+  add_test(NAME ram_copy_rules_test COMMAND ram_copy_rules_test)
   # #6759: the message an engine gives when its binary has no GPU code for the card (no GPU)
   add_executable(arch_probe_test tests/core/arch_probe_test.cpp)
   target_include_directories(arch_probe_test PRIVATE include)
@@ -321,7 +323,6 @@ if(STRATA_BUILD_TESTS)
   add_executable(mapped_pages_test tests/core/mapped_pages_test.cpp)
   target_include_directories(mapped_pages_test PRIVATE include)
   add_test(NAME mapped_pages_test COMMAND mapped_pages_test)
-  add_test(NAME ink_sm120a_cmake COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/ink_sm120a_test.cmake)
   # how the prompt path's K/V append reaches the host copy under KV streaming: the switch both ways, the backend defaults, no pool (no GPU)
   add_executable(kv_host_dma_test tests/core/kv_host_dma_test.cpp)
   target_include_directories(kv_host_dma_test PRIVATE include)
@@ -837,9 +838,6 @@ endif()
 
 strata_cpu_tests()
 
-# the shared multi-GPU layer (P0: the probe, the planner, the transports; no engine calls it yet)
-strata_mgpu()
-
 # CUDA release kernels must not spill or keep a per-thread array in local memory: every access there is a round trip
 # to device memory in the hottest loops the engine has, and nothing on the build machine says so without -Xptxas -v
 # or a GPU.  tools/check_cuda_spills.py reads the resource usage the compiler wrote into the kernel libraries
@@ -857,13 +855,6 @@ endif()
 
 # ---- HIP gfx906: every CUDA source of the tree is compiled as HIP ----
 strata_hip_gfx906_sources()
-
-# ---- strata-split: the opt-in engine that splits every layer across 2-4 NVIDIA cards (src/split, from sFNX, MIT, John Fink) ----
-# OFF by default, Linux + CUDA or HIP only, no other target depends on it; see src/split/CMakeLists.txt and docs/SPLIT_ENGINE.md.
-option(STRATA_BUILD_SPLIT "Build strata-split: sFNX's split-every-layer engine, host-memory exchange (Linux, CUDA or HIP gfx1201, 2-4 cards)" OFF)
-if(STRATA_BUILD_SPLIT)
-  add_subdirectory(src/split)
-endif()
 
 # VagaStrata: the Ling 3.2, Hy4-Flash and Inkling 2 engines are removed (docs/DECISIONS.md D-002).
 

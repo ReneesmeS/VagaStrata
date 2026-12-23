@@ -19,6 +19,7 @@ from strata_cli.launch import modelstate
 from strata_cli.launch import settings as S
 from strata_cli.launch.catalog import Catalog
 from strata_cli.launch.runner import Runner
+from tests.sparse import sparse_file
 from tests.terminal.launch_support import HW_12, Home, catalog, not_intel
 from tests.terminal.test_own_files import IQ3XXS, gguf_bytes
 
@@ -104,9 +105,7 @@ class PlanUsesTheGivenDataDir(Base):
 
 class PictureReaderBySetupsRule(Base):
     def sparse(self, path: Path, size: int) -> Path:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "wb") as f:
-            f.truncate(size)
+        sparse_file(path, size)
         return path
 
     def test_reader_present_follows_setup(self):

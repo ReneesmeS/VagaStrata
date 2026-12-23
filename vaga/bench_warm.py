@@ -18,6 +18,11 @@ vaga/bench/prompt.txt, cut to --prompt-tokens, with its own number in front (the
 prompt), and the request to continue the text. The speeds come from the engine's own clock (the response's
 `timings`): read = prompt_per_second, write = predicted_per_second.
 
+--mixed: each request has a text of another kind (prose, C++, docs, Python, JSON, CUDA) and another task. The same
+text again and again hides the work of the caches: they hold its experts after the first request. The texts are files
+of this repository, so compare only sessions of one run. --free-start-gib N: the script holds RAM so that N GiB are
+free before each session.
+
 The comparison takes the mean of the measured requests of each session. The requests of one session are not
 independent (the expert cache and the draft costs adapt), so the session is the unit: the change of B against A is
 the change of the mean of the session means, in percent of A's, with its 95% range (Welch's t over the sessions).
@@ -49,6 +54,13 @@ import quality_check   # noqa: E402
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUT = ROOT / "research" / "data" / "bench_warm.jsonl"
 PORT = 8092
+#: --mixed: the file, its first line, and the request after the text
+MIXED = [("vaga/bench/prompt.txt", 0, "Continue this text. Write at least 500 more words."),
+         ("engine/src/core/expert_source.cpp", 5200, "Explain in detail, function by function, what this C++ code does."),
+         ("docs/DECISIONS.md", 60, "Write a critical review of these decisions, one paragraph for each decision."),
+         ("terminal/serve/server.py", 6000, "Write unit tests in Python for the functions in this code."),
+         ("terminal/data/settings-register.json", 400, "Write a Python script that reads this JSON, checks it, and prints a table."),
+         ("engine/src/kernels/cuda/dflash2.cu", 0, "Find possible bugs in this CUDA code and explain each one in detail.")]
 
 
 def setup_options(text: str) -> argparse.Namespace:
@@ -63,14 +75,19 @@ def setup_options(text: str) -> argparse.Namespace:
     return ap.parse_args(shlex.split(text))
 
 
-def prompts(cfg: dict, n_tokens: int, count: int) -> list[str]:
-    """count prompts: the start of the benchmark text, cut to n_tokens pack tokens, each with its own number."""
+def prompts(cfg: dict, n_tokens: int, count: int, mixed: bool) -> list[str]:
+    """count prompts, each with its own number: the start of the benchmark text (mixed: of the texts of MIXED, in turn),
+    cut to n_tokens pack tokens, and a request."""
     tok = bench.load_tokenizer(pathlib.Path(cfg["tokenizer"]))
-    ids = tok.encode(bench.PROMPT.read_text(encoding="utf-8"))
-    if n_tokens > len(ids):
-        sys.exit(f"the prompt text gives only {len(ids)} tokens")
-    body = tok.decode(ids[:n_tokens])
-    return [f"Text {k}.\n\n{body}\n\nContinue this text. Write at least 400 more words." for k in range(1, count + 1)]
+    out = []
+    for k in range(count):
+        path, line, ask = MIXED[k % len(MIXED)] if mixed else (bench.PROMPT, 0, "Continue this text. Write at least 400 more words.")
+        text = "".join((ROOT / path).read_text(encoding="utf-8").splitlines(keepends=True)[line:])
+        ids = tok.encode(text[:24 * n_tokens])
+        if n_tokens > len(ids):
+            sys.exit(f"{path} gives only {len(ids)} tokens")
+        out.append(f"Text {k + 1}.\n\n{tok.decode(ids[:n_tokens])}\n\n{ask}")
+    return out
 
 
 def chat(url: str, text: str, max_new: int, timeout: float) -> dict:
@@ -83,10 +100,9 @@ def chat(url: str, text: str, max_new: int, timeout: float) -> dict:
 
 
 def session(spec: argparse.Namespace, which: str, number: int, a: argparse.Namespace, texts: list[str],
-            base: dict, log_root: pathlib.Path) -> list[dict]:
-    """One server start, the warm-up requests and the measured requests. Returns the measured rows."""
-    sdir = log_root / f"s{number}-{which}"
-    sdir.mkdir()
+            base: dict, log_root: pathlib.Path) -> str:
+    """One server start, the warm-up requests and the measured requests, written to the data file. Returns the status."""
+    sdir = pathlib.Path(tempfile.mkdtemp(prefix=f"s{number}-{which}-", dir=log_root))
     cfg_path = quality_check.edited_config(spec.config, spec.drop_arg, spec.set_arg, spec.env, str(sdir), which)
     cfg = json.loads(pathlib.Path(cfg_path).read_text(encoding="utf-8"))
     if spec.exe:
@@ -96,6 +112,7 @@ def session(spec: argparse.Namespace, which: str, number: int, a: argparse.Names
     t_wait = time.time()
     while psutil.virtual_memory().available / 2**30 < a.min_free_start_gib and time.time() - t_wait < a.cooldown_max_s:
         time.sleep(2)
+    held = bench.HeldRam(a.free_start_gib)
     avail0, commit0 = psutil.virtual_memory().available / 2**30, bench.commit_state()
     if avail0 < a.min_free_start_gib:
         raise RuntimeError(f"free RAM is {avail0:.1f} GiB; a session starts with {a.min_free_start_gib} GiB or more "
@@ -128,18 +145,21 @@ def session(spec: argparse.Namespace, which: str, number: int, a: argparse.Names
                 rows.append(rec)
     finally:
         srv.close()
-        w = watch.result()
+        w = watch.result(status)
+        status = w["status"]
+        held.close()
     sess = {"session": number, "setup": which.upper(), "server_start_s": round(start_s, 1),
             "gpu_temp_start_c": temp0, "gpu_temp_peak_c": w["gpu_temp_peak_c"],
             "sm_clock_mean_mhz": w["sm_clock_mean_mhz"], "ram_available_gib_at_start": round(avail0, 1),
-            "ram_available_gib_min": w["ram_available_gib_min"], **commit0}
+            "ram_available_gib_min": w["ram_available_gib_min"], "other_cpu_pct": w["other_cpu_pct"],
+            "other_ram_grown_gib": w["other_ram_grown_gib"], **commit0}
     lines = [{**base, **setup_record(spec, cfg), **sess, **r, "status": status} for r in rows]
     with open(a.out, "a", encoding="utf-8") as f:
         for line in lines:
             f.write(json.dumps(line) + "\n")
-    if status != "ok":
+    if status not in ("ok", "disturbed"):
         raise RuntimeError(f"session {number} ({spec.label}): {status} (logs: {sdir})")
-    return lines
+    return status
 
 
 def setup_record(spec: argparse.Namespace, cfg: dict) -> dict:
@@ -147,8 +167,8 @@ def setup_record(spec: argparse.Namespace, cfg: dict) -> dict:
     args = bench.edit_args(list(cfg.get("args", [])), [], [])
     return {"label": spec.label, "engine": "strata",
             **(dict(commit=spec.commit, dirty=False) if spec.commit else bench.git_state()),
-            "exe": exe.name, "exe_mtime": dt.datetime.fromtimestamp(exe.stat().st_mtime).isoformat(timespec="seconds"),
-            "config": bench.config_name(cfg), "args": bench.public(args), "env": cfg.get("env") or {}}
+            "exe": exe.name, "exe_mtime": dt.datetime.fromtimestamp(exe.stat().st_mtime, dt.timezone.utc).isoformat(timespec="seconds"),
+            "config": bench.config_name(cfg), "args": bench.public(args), "env": bench.public_env(cfg.get("env") or {})}
 
 
 def compare(path: pathlib.Path, la: str, lb: str) -> int:
@@ -210,11 +230,15 @@ def main() -> int:
                     help="free RAM before each session: a prompt reads the experts outside the RAM copy through the "
                          "mapped model file, and free RAM falls by about their size; with the K/V in RAM the lowest "
                          "free RAM was 21.2 to 21.5 GiB below that at the start (EXP-0019)")
+    ap.add_argument("--free-start-gib", type=float, default=0, help="hold RAM so that this much is free before each session")
+    ap.add_argument("--mixed", action="store_true", help="a text of another kind in each request")
     ap.add_argument("--timeout", type=float, default=600, help="seconds for one request")
     ap.add_argument("--note", default="")
     a = ap.parse_args()
     if a.compare:
         return compare(pathlib.Path(a.out), *a.compare)
+    if a.free_start_gib:
+        a.min_free_start_gib = min(a.min_free_start_gib, a.free_start_gib - 0.5)
     if not (a.a and a.b):
         ap.error("give --a and --b, or --compare")
     specs = {"a": setup_options(a.a), "b": setup_options(a.b)}
@@ -225,18 +249,19 @@ def main() -> int:
             print(f"note: setup {which.upper()} has no --set-arg=--resident-budget-gib=N: its RAM copy then depends on "
                   f"the free RAM, and the copy's size changes the write speed much (EXP-0017)", flush=True)
     cfg_a = json.loads(pathlib.Path(specs["a"].config).read_text(encoding="utf-8"))
-    texts = prompts(cfg_a, a.prompt_tokens, a.warmup + a.requests)
+    texts = prompts(cfg_a, a.prompt_tokens, a.warmup + a.requests, a.mixed)
     order = (["a", "b", "b", "a"] * a.sessions)[:2 * a.sessions]
     log_root = pathlib.Path(tempfile.mkdtemp(prefix="vaga-warm-"))
     run_id = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     base = {"time": run_id, "run_id": run_id, "mode": "warm", "prompt_tokens": a.prompt_tokens, "max_new": a.max_new,
-            "warmup": a.warmup, "machine": bench.machine(), "note": a.note}
+            "warmup": a.warmup, "mixed": a.mixed, "free_start_gib": a.free_start_gib or None, "machine": bench.machine(), "note": a.note}
     pathlib.Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     print(f"order: {' '.join(x.upper() for x in order)}; logs: {log_root}", flush=True)
     for number, which in enumerate(order, 1):
         print(f"--- session {number} of {len(order)}: {which.upper()} ({specs[which].label})", flush=True)
-        try:
-            session(specs[which], which, number, a, texts, base, log_root)
+        try:                                                      # a disturbed session does not count: do it again
+            if all(session(specs[which], which, number, a, texts, base, log_root) == "disturbed" for _ in range(3)):
+                raise RuntimeError("the machine is busy. Start the benchmark again later.")
         except RuntimeError as e:
             print(f"stopped: {e}", file=sys.stderr)
             return 2

@@ -5,7 +5,7 @@ Usage (from the repository folder, with the .venv Python):
 
     python vaga/bench.py --config <run config.json> --label <name>
            [--prompt-tokens 512,4096] [--max-new 128] [--repeat 1]
-           [--drop-arg=--mtp] [--set-arg=--max-context=131072] [--env STRATA_MTP_KEEP=1]
+           [--drop-arg=--draft] [--set-arg=--max-context=131072] [--env STRATA_MTP_KEEP=1]
            [--exe <engine exe>] [--commit <commit of that build>] [--cooldown-c 55]
            [--out research/data/bench.jsonl]
 
@@ -20,11 +20,13 @@ The prompt is the start of vaga/bench/prompt.txt (plain prose), cut to each leng
 Each result line holds the speeds, the output token IDs, the peak RAM, VRAM and GPU temperature, the mean SM clock,
 the free RAM and the Windows commit limit at start, and the machine. Paths are written as file names only.
 Guards: the engine is stopped if free RAM falls below --min-free-gib. Before each run, the script waits until the
-GPU is at --cooldown-c or cooler (at most --cooldown-max-s), so each run starts from the same heat.
+GPU is at --cooldown-c or cooler (at most --cooldown-max-s), so each run starts from the same heat. It also waits
+until no other program uses the CPU or the GPU, and does not start a run beside one.
 """
 from __future__ import annotations
 
 import argparse
+import collections
 import ctypes
 import datetime as dt
 import hashlib
@@ -33,6 +35,7 @@ import os
 import pathlib
 import platform
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -49,13 +52,13 @@ PROMPT = ROOT / "vaga" / "bench" / "prompt.txt"
 # ---------------------------------------------------------------------------------------------- the machine
 
 def gpu_sample() -> dict:
-    """One reading of the GPU: memory in use (MiB), temperature (C), SM clock (MHz), power (W)."""
+    """One reading of the GPU: memory in use (MiB), temperature (C), SM clock (MHz), power (W), use (%)."""
     try:
-        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.used,temperature.gpu,clocks.sm,power.draw",
+        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.used,temperature.gpu,clocks.sm,power.draw,utilization.gpu",
                               "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=5).stdout
-        mem, temp, clock, power = [x.strip() for x in out.splitlines()[0].split(",")]
+        mem, temp, clock, power, use = [x.strip() for x in out.splitlines()[0].split(",")]
         num = lambda v: float(v) if v.replace(".", "", 1).isdigit() else None
-        return {"mem": num(mem), "temp": num(temp), "clock": num(clock), "power": num(power)}
+        return {"mem": num(mem), "temp": num(temp), "clock": num(clock), "power": num(power), "use": num(use)}
     except (OSError, subprocess.SubprocessError, ValueError, IndexError):
         return {}
 
@@ -96,21 +99,115 @@ def git_state() -> dict:
     return {"commit": run("rev-parse", "--short=9", "HEAD"), "dirty": bool(run("status", "--porcelain", "-uno"))}
 
 
+class Others:
+    """The CPU time and the RAM of the programs that this program did not start, from one Windows call for all processes
+    (psutil cannot read the protected ones, such as the virus scanner). Windows itself is not in it: its reads and its
+    memory work are mostly for the run."""
+
+    def __init__(self):
+        self.last, self.t0 = self.read(), time.time()
+        self.cpu, self.ram0, self.ram_grown = collections.Counter(), self.ram(self.last), 0.0
+
+    @staticmethod
+    def read() -> dict:
+        """{process id: (name, CPU seconds, private bytes in RAM)}"""
+        size = ctypes.c_ulong(2**20)
+        while True:
+            buf = ctypes.create_string_buffer(size.value)
+            if ctypes.windll.ntdll.NtQuerySystemInformation(5, buf, size, ctypes.byref(size)) == 0:     # all processes
+                break
+            size.value += 2**16                                                                         # (more than before)
+        found, at, step = {}, 0, 1
+        while step:
+            step, ram, user, kernel, length, name, pid, parent = struct.unpack_from("<I4xQ24xQQH6xQ8xQQ", buf, at)
+            found[pid] = (ctypes.wstring_at(name, length // 2) if name else "", (user + kernel) / 1e7, ram, parent)
+            at += step
+
+        def ours(pid):
+            for _ in range(20):
+                if pid == os.getpid() or pid not in found:
+                    return pid in found
+                pid = found[pid][3]
+            return False
+        return {pid: x[:3] for pid, x in found.items() if pid > 4 and x[0] != "Memory Compression" and not ours(pid)}
+
+    @staticmethod
+    def ram(now: dict) -> float:
+        return sum(x[2] for x in now.values()) / 2**30
+
+    def sample(self) -> None:
+        now = self.read()
+        for pid, (name, cpu, _) in now.items():
+            before = self.last.get(pid, ("", 0.0))[1]
+            self.cpu[name.lower().removesuffix(".exe")] += cpu - before if cpu >= before else cpu       # (less: a new process)
+        self.last, self.ram_grown = now, max(self.ram_grown, self.ram(now) - self.ram0)
+
+    def cpu_pct(self) -> tuple[float, str]:
+        """The share of the CPU since the start, and the programs that used the most."""
+        whole = max(time.time() - self.t0, 0.1) * psutil.cpu_count() / 100
+        top = ", ".join(f"{name} {s / whole:.0f}%" for name, s in self.cpu.most_common(3) if s / whole >= 1)
+        return round(sum(self.cpu.values()) / whole, 1), top
+
+
+def other_work() -> str:
+    """What other programs do with the machine now, "" when it is free."""
+    others = Others()
+    time.sleep(2)
+    others.sample()
+    cpu, top = others.cpu_pct()
+    compilers = sorted(others.cpu.keys() & {"cicc", "cl", "clang", "clang-cl", "link", "lld-link", "rust-lld", "rustc"})
+    gpu = gpu_sample().get("use") or 0
+    return (f"a build runs ({', '.join(compilers)})" if compilers else f"other programs use {cpu:.0f}% of the CPU ({top})" if cpu > 8
+            else f"other programs use {gpu:.0f}% of the GPU" if gpu > 25 else "")
+
+
 def cool_down(limit_c: float, max_s: float, min_commit_gib: float = 0) -> float | None:
-    """Wait until the GPU is at limit_c or cooler and the free Windows commit is at least min_commit_gib, or max_s
-    passed. Back-to-back engine starts can fail on the commit limit (pinned-memory-exhausted). Returns the GPU
-    temperature at the start of the run."""
+    """Wait until no other program uses the machine, the GPU is at limit_c or cooler and the free Windows commit is at
+    least min_commit_gib, or max_s passed. Back-to-back engine starts can fail on the commit limit
+    (pinned-memory-exhausted). Returns the GPU temperature at the start of the run; no run starts beside other work."""
     t0 = time.time()
     while True:
+        work = other_work()
         temp = gpu_sample().get("temp")
         commit = commit_state().get("commit_available_gib_at_start", 1e9)
-        if ((temp is None or temp <= limit_c) and commit >= min_commit_gib) or time.time() - t0 >= max_s:
+        if not work and (temp is None or temp <= limit_c) and commit >= min_commit_gib:
+            return temp
+        if time.time() - t0 >= max_s:
+            if work:
+                raise RuntimeError(f"the machine is busy: {work}. Start the run again later.")
             return temp
         time.sleep(2)
 
 
+class HeldRam:
+    """Locks RAM in this process until about `gib` GiB are available, as if other programs used it: a start with less free
+    RAM. Windows does not write locked pages to the page file. close() gives the RAM back. Nothing happens for gib = 0."""
+
+    def __init__(self, gib: float):
+        self.at, n = None, int(psutil.virtual_memory().available - gib * 2**30) if gib else 0
+        if n < 2**26:
+            return
+        self.k = ctypes.WinDLL("kernel32", use_last_error=True)
+        ptr, size = ctypes.c_void_p, ctypes.c_size_t
+        for name, result, args in (("GetCurrentProcess", ptr, []), ("SetProcessWorkingSetSize", ctypes.c_int, [ptr, size, size]),
+                                   ("VirtualAlloc", ptr, [ptr, size, ctypes.c_uint, ctypes.c_uint]),
+                                   ("VirtualLock", ctypes.c_int, [ptr, size]), ("VirtualFree", ctypes.c_int, [ptr, size, ctypes.c_uint])):
+            getattr(self.k, name).restype, getattr(self.k, name).argtypes = result, args
+        me = self.k.GetCurrentProcess()
+        if self.k.SetProcessWorkingSetSize(me, n + 2**28, n + 2**29):
+            self.at = self.k.VirtualAlloc(None, n, 0x3000, 4)          # MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE
+        if not self.at or not self.k.VirtualLock(self.at, n):
+            raise OSError(f"cannot lock {n / 2**30:.1f} GiB of RAM (Windows error {ctypes.get_last_error()})")
+
+    def close(self) -> None:
+        if self.at:
+            self.k.VirtualFree(self.at, 0, 0x8000)                     # MEM_RELEASE
+            self.at = None
+
+
 class Watch(threading.Thread):
-    """Samples the process's RAM, the GPU and the free RAM while a run goes; stops the process when RAM runs short."""
+    """Samples the process's RAM, the GPU, the free RAM and the CPU use of other programs while a run goes; stops the
+    process when RAM runs short."""
 
     def __init__(self, proc: psutil.Process, min_free_gib: float):
         super().__init__(daemon=True)
@@ -120,6 +217,7 @@ class Watch(threading.Thread):
         self.clocks: list[float] = []
         self.min_avail = float("inf")
         self.stopped_low_ram = False
+        self.others = Others()
         self.done = threading.Event()
 
     def run(self):
@@ -130,6 +228,7 @@ class Watch(threading.Thread):
                 self.peak_rss = max(self.peak_rss, self.proc.memory_info().rss)
             except psutil.Error:
                 return
+            self.others.sample()
             avail = psutil.virtual_memory().available / 2**30
             self.min_avail = min(self.min_avail, avail)
             if avail < self.min_free:
@@ -145,14 +244,23 @@ class Watch(threading.Thread):
                 self.clocks.append(g["clock"])
             time.sleep(0.5)
 
-    def result(self) -> dict:
+    def result(self, status: str = "ok") -> dict:
+        """The samples, and the status of the run: "disturbed" when other programs worked beside it."""
         self.done.set()
         self.join(timeout=5)
-        return {"peak_rss_gib": round(self.peak_rss / 2**30, 2), "peak_vram_mib": self.peak_vram,
+        cpu, top = self.others.cpu_pct()
+        grown = round(self.others.ram_grown, 1)
+        if self.stopped_low_ram:
+            status = "stopped: low RAM"
+        if (cpu > 8 or grown > 0.5) and status in ("ok", "stopped: low RAM"):
+            status = "disturbed"
+            print(f"during this run other programs used {cpu:.0f}% of the CPU ({top}) and {grown} GiB more RAM than at its "
+                  "start: it does not count", flush=True)
+        return {"status": status, "other_cpu_pct": cpu, "other_ram_grown_gib": grown,
+                "peak_rss_gib": round(self.peak_rss / 2**30, 2), "peak_vram_mib": self.peak_vram,
                 "gpu_temp_peak_c": self.peak_temp,
                 "sm_clock_mean_mhz": round(sum(self.clocks) / len(self.clocks)) if self.clocks else None,
-                "ram_available_gib_min": round(self.min_avail, 1) if self.min_avail != float("inf") else None,
-                **({"status": "stopped: low RAM"} if self.stopped_low_ram else {})}
+                "ram_available_gib_min": round(self.min_avail, 1) if self.min_avail != float("inf") else None}
 
 
 # ---------------------------------------------------------------------------------------------- engine: strata
@@ -207,7 +315,7 @@ class StrataEngine:
                 proc.kill()
                 out, _ = proc.communicate()
                 status = "timeout"
-        rec = {"status": status, **watch.result(), "engine_log": log.name}
+        rec = {**watch.result(status), "engine_log": log.name}
         if m := LINE_DECODE.search(out):
             rec.update(decode_tokens=int(m[1]), decode_tok_s=float(m[3]))
         if m := LINE_PREFILL.search(out):
@@ -279,7 +387,7 @@ class LlamaEngine:
             status = "ok"
         except Exception as e:                                # noqa: BLE001 - recorded, the next length still runs
             res, status = {}, f"error: {type(e).__name__}"
-        rec = {"status": status, **watch.result(), "engine_log": pathlib.Path(self.log.name).name}
+        rec = {**watch.result(status), "engine_log": pathlib.Path(self.log.name).name}
         t = res.get("timings") or {}
         if t:
             rec.update(decode_tokens=t.get("predicted_n"), decode_tok_s=round(t.get("predicted_per_second", 0), 2),
@@ -329,6 +437,11 @@ def public(args: list[str]) -> list[str]:
     """The arguments for a result line: every path cut to its last part, and the pack folder as `<pack>`."""
     return [LOCAL_FOLDERS[args[i - 1]] if i and args[i - 1] in LOCAL_FOLDERS
             else pathlib.PurePath(a).name if ("\\" in a or "/" in a) else a for i, a in enumerate(args)]
+
+
+def public_env(env: dict[str, str]) -> dict[str, str]:
+    """The environment for a result line: a path is `<path>`, because it can hold the name of a local folder."""
+    return {k: "<path>" if "\\" in v or "/" in v else v for k, v in env.items()}
 
 
 def config_name(cfg: dict) -> str:
@@ -392,13 +505,13 @@ def main(argv=None) -> int:
                 "engine": kind, **(dict(commit=a.commit, dirty=False) if a.commit else
                                    dict(commit=version, dirty=False) if kind == "llama" else git_state()),
                 "exe": pathlib.Path(exe).name,
-                "exe_mtime": dt.datetime.fromtimestamp(pathlib.Path(exe).stat().st_mtime).isoformat(timespec="seconds"),
-                "config": config_name(cfg), "args": public(args), "env": extra_env, "max_new": a.max_new,
+                "exe_mtime": dt.datetime.fromtimestamp(pathlib.Path(exe).stat().st_mtime, dt.timezone.utc).isoformat(timespec="seconds"),
+                "config": config_name(cfg), "args": public(args), "env": public_env(extra_env), "max_new": a.max_new,
                 "ram_available_gib_at_start": round(avail0, 1), **commit0, "machine": machine(), "note": a.note}
         out = pathlib.Path(a.out)
         out.parent.mkdir(parents=True, exist_ok=True)
-        for n in lengths:
-            for r in range(a.repeat):
+        for n, r in ((n, r) for n in lengths for r in range(a.repeat)):
+            for _ in range(3):                                    # a disturbed run does not count: do it again
                 temp0 = cool_down(a.cooldown_c, a.cooldown_max_s, a.min_commit_gib)
                 rec = {**base, "prompt_tokens": n, "run": r + 1, "gpu_temp_start_c": temp0, **engine.run(ids[:n], a.max_new)}
                 if rec.get("output_ids"):
@@ -410,6 +523,11 @@ def main(argv=None) -> int:
                       f"VRAM {rec.get('peak_vram_mib')} MiB  RSS {rec.get('peak_rss_gib')} GiB  "
                       f"GPU {temp0}->{rec.get('gpu_temp_peak_c')} C {rec.get('sm_clock_mean_mhz')} MHz  "
                       f"{rec.get('output_sha1', '-')}  {rec['status']}", flush=True)
+                if rec["status"] != "disturbed":
+                    break
+    except RuntimeError as e:
+        print(f"stopped: {e}", file=sys.stderr)
+        return 2
     finally:
         engine.close()
     return 0

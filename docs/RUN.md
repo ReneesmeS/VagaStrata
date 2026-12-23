@@ -28,16 +28,26 @@ paths. The pack can be next to the model.
    python terminal\tools\iq_pack.py --gguf <shard 1> --out <pack> --skip-experts --compat-bf16
    ```
 
-2. Make the draft layer (about 0.3 GB):
+2. Make the pack of the DFlash2 drafter (0.22 GB, about 10 seconds). First download `model.safetensors` (0.79 GB) and
+   `config.json` of [RadixArk/Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2):
+
+   ```bat
+   python terminal\tools\dflash2_pack.py <folder>\model.safetensors <folder>\config.json <pack>\dflash2-q4.pack --q4_0 --q4_0-selector
+   ```
+
+   Or use the draft layer of the model file. It needs no download and writes about 6% slower
+   ([EXP-0030](../research/EXP-0030-dflash2.md)). Make it (about 0.3 GB):
 
    ```bat
    python terminal\tools\mtp_rt_q4.py --gguf <shard 1> --out <pack>\mtp-rt
    ```
 
-   Use a shard 1 with Qwen's draft layer of 2026-12-07: Unsloth's revision `9bf175881f72` or later. With `--spec 3`,
-   it writes about 8% faster than the older draft layer ([EXP-0020](../research/EXP-0020-draft-layer-1207.md)). To
-   update an older shard 1 in place, read and then run Unsloth's `MTP/graft_mtp.py`: it downloads only the draft
-   layer (0.59 GB) and checks the SHA-256 of the old and the new file.
+   Then, in the run config below, write `"--mtp", "<pack>\\mtp-rt", "--spec", "3"` in place of the options from
+   `--draft` to `--draft-conf`, and `"STRATA_MTP_KEEP": "1"` in place of `STRATA_DF2_HEAD`. Use a shard 1 with Qwen's
+   draft layer of 2026-12-07: Unsloth's revision `9bf175881f72` or later. It writes about 8% faster than the older draft
+   layer ([EXP-0020](../research/EXP-0020-draft-layer-1207.md)). To update an older shard 1 in place, read and then run
+   Unsloth's `MTP/graft_mtp.py`: it downloads only the draft layer (0.59 GB) and checks the SHA-256 of the old and the
+   new file.
 
 3. Make an expert profile (uniform):
 
@@ -55,10 +65,11 @@ The server reads a JSON run config. This example is for 8 GB of VRAM, 32 GB of R
   "args": ["--pack", "<pack>", "--native", "<shard 1>", "--ple-gguf", "<shard 2>",
            "--expert-profile", "<pack>\\expert-profile.bin", "--expert-cache", "auto", "--prefill", "auto",
            "--max-context", "262144", "--kv", "int8", "--kv-resident", "20480",
-           "--mtp", "<pack>\\mtp-rt", "--spec", "3",
-           "--resident-experts", "--pool-affinity", "p-cores", "--vram-reserve-mib", "300",
-           "--conversation-cache-mib", "0"],
-  "env": {"STRATA_MTP_KEEP": "1", "STRATA_FILE_RELEASE": "1", "STRATA_ROW_PF": "4096"},
+           "--draft", "dflash2", "--draft-model", "<pack>\\dflash2-q4.pack", "--draft-fallback", "none",
+           "--draft-tap", "block-input", "--spec", "8", "--draft-cap", "8", "--draft-conf", "0.7",
+           "--adapt-async", "1", "--adapt-swaps", "96", "--resident-experts", "--pool-affinity", "p-cores",
+           "--vram-reserve-mib", "300", "--conversation-cache-mib", "0"],
+  "env": {"STRATA_DF2_HEAD": "native", "STRATA_FILE_RELEASE": "1", "STRATA_ROW_PF": "4096"},
   "cwd": "<repository>\\terminal",
   "tokenizer": "<pack>\\tokenizer",
   "model_name": "qwen4-35b-a3b",
@@ -73,23 +84,26 @@ Why these options:
 | Option | Reason |
 |---|---|
 | `--ple-gguf <shard 2>` | Without the n-gram table, every result changes. |
-| `--resident-experts` | Keeps a RAM copy of most experts and leaves 4 GiB of RAM free after the copy at the start. The default mode pins all experts, and Windows refuses that on a 32 GB machine. |
+| `--resident-experts` | Keeps a RAM copy of most experts and leaves 5 GiB of RAM free after the copy at the start. The copy follows the use: the most used experts take the places of the least used ones ([EXP-0028](../research/EXP-0028-ram-copy-follows-the-use.md)). Its size follows the free RAM: it gives RAM back to other programs and takes it again later ([EXP-0032](../research/EXP-0032-ram-copy-gives-back.md)). The default mode pins all experts, and Windows refuses that on a 32 GB machine. |
 | `--conversation-cache-mib 0` | The default cache takes up to 8 GiB of RAM. Then Windows cannot page-lock the RAM copy. |
 | `--pool-affinity p-cores` | The CPU experts run on the P-cores. E-cores in the pool make it slower on this laptop ([EXP-0021](../research/EXP-0021-cpu-expert-path-profile.md)). |
-| `STRATA_ROW_PF=4096` | The CPU expert pool requests the weights 4 KiB ahead of the row that it computes. Without it, the rows wait for RAM latency: the pool's rows phase is 1.4 to 1.5 times faster with it, and the output bits do not change (EXP-0021, decision D-021). |
-| `--kv-resident 20480` | The whole KV cache goes to page-locked RAM, and 20,480 cells of each attention layer stay in VRAM. The freed VRAM holds about 1,540 more experts: write +13.8%, read +33% at 4K and +68% at 24K ([EXP-0019](../research/EXP-0019-kv-in-ram.md)). The output does not change. During a request, the server keeps about 2.9 GiB less RAM free: close large programs first. |
-| `STRATA_FILE_RELEASE=1` | After a prompt, the engine fills the borrowed expert slots again from the model file. This switch moves those mapped pages out of the engine's working set. Without it, free RAM can fall below 1.5 GiB. |
-| `STRATA_MTP_KEEP=1` | At 256K, the engine can remove the draft layer to free VRAM (with the whole KV cache in VRAM, it does). This switch keeps it. |
+| `--adapt-async 1 --adapt-swaps 96` | The adaptive tier swaps experts into the expert cache between the verify windows, and no window waits for it: write +7.0 to +7.5% on the warm server at 256K, the same read speed ([EXP-0022](../research/EXP-0022-lossless-options.md), decision D-022). The asynchronous tier needs two exchange buffers for each swap: 96 swaps keep the page-locked memory of the blocking tier, so the server also starts when the RAM copy fills the shared GPU memory. The RAM copy gives RAM back only with `--adapt-async 1`. |
+| `STRATA_ROW_PF=4096` | The CPU expert pool requests the weights 4 KiB ahead of the row that it computes. Without it, the rows wait for RAM latency: the pool's rows phase is 1.4 to 1.5 times faster with it, and the output bits do not change (EXP-0021, decision D-021). Since 2026-12-21 it is also the engine's default on this CPU type (D-024). |
+| `--kv-resident 20480` | The whole KV cache goes to page-locked RAM, and 20,480 cells of each attention layer stay in VRAM. The freed VRAM holds about 1,540 more experts (about 1,860 since [EXP-0029](../research/EXP-0029-dense-blocks.md)): write +13.8%, read +33% at 4K and +68% at 24K ([EXP-0019](../research/EXP-0019-kv-in-ram.md)). The output does not change. |
+| `STRATA_FILE_RELEASE=1` | The CPU pool reads the experts outside the RAM copy from the mapped model file. This switch moves those pages out of the engine's working set while an answer is written. Without it, free RAM can fall below 1.5 GiB, and the RAM copy does not give RAM back. |
+| `--draft dflash2`, `--draft-tap block-input` | The DFlash2 drafter proposes a block of tokens, and the main model checks them. It does not change the quality ([EXP-0030](../research/EXP-0030-dflash2.md), decision D-026). The tap option fits this drafter's training. |
+| `--draft-conf 0.7` | The lowest product of the drafter's probabilities for a token to go into a verify window. Each token in a window costs about 4 ms here, so a high value is better than upstream's 0.35. |
+| `STRATA_DF2_HEAD=native` | The drafter uses the output head of the model, not a small copy with a part of the vocabulary. |
+| `STRATA_MTP_KEEP=1` (with the draft layer) | At 256K, the engine can remove the draft layer to free VRAM (with the whole KV cache in VRAM, it does). This switch keeps it. |
 
-For 128K context, set `--max-context` to `131072`. With `--kv-resident`, the KV cache in RAM is then half as large, so
-the RAM copy can hold about 1.3 GiB more experts [E].
+For 128K context, set `--max-context` to `131072`. The KV cache in RAM is then half as large. The RAM copy held 14.3
+instead of 13.1 GiB of experts, and the VRAM 2,123 instead of 2,003 experts (2026-12-22). [V]
 
 ## 5. Start the server
 
-1. Close large programs. Start with about 24 GB of free RAM: the engine page-locks about 15 GiB (the RAM copy and the
-   KV cache), and during a request it uses up to about 21 GiB, with pages of the model file that Windows can drop
-   ([EXP-0019](../research/EXP-0019-kv-in-ram.md)). With less free RAM, the RAM copy is smaller and the engine writes
-   more slowly.
+1. Start with about 24 GB of free RAM for the full speed: the engine page-locks up to 16 GiB (the RAM copy, the KV cache
+   and buffers). With less free RAM, the RAM copy is smaller and the engine writes more slowly. You can start other
+   programs later: the engine gives RAM back to them ([EXP-0032](../research/EXP-0032-ram-copy-gives-back.md)).
 2. Start the server from the `terminal` folder:
 
    ```bat
@@ -135,7 +149,7 @@ The server reads pictures with `strata-vision` and the model's `mmproj` file ([E
 |---|---|
 | The engine stops with `pinned-memory-exhausted`. | Version 2026.12.2 avoids the usual cause, a double commit charge at the start ([EXP-0011](../research/EXP-0011-commit-double-charge.md)). If it still happens, the Windows commit limit is full: close programs and start again. |
 | The write speed is lower than usual. | Less free RAM at start means a smaller RAM copy. Close programs and start again. |
-| Free RAM falls to about 2.5 GiB during a request. | With `--kv-resident`, the engine's working set holds mapped pages of the model file ([EXP-0019](../research/EXP-0019-kv-in-ram.md)). Windows can drop them. If other programs need the RAM, close large programs, or remove `--kv-resident` (slower). |
-| The draft layer is not loaded at 256K. | Set `STRATA_MTP_KEEP=1` in the run config's `env`. |
+| The write speed falls while another program runs. | That program needs RAM, and the RAM copy gave a part back: the engine log says `the RAM copy gives RAM back`. It takes the RAM again when 6 GiB or more are free. |
+| The draft layer (`--mtp`) is not loaded at 256K. | Set `STRATA_MTP_KEEP=1` in the run config's `env`. |
 
 More limits are in [LIMITATIONS.md](LIMITATIONS.md).

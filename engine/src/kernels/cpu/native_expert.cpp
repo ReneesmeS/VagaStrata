@@ -245,10 +245,17 @@ void init_once() {
 }
 
 // BW-G: how many bytes ahead of the row being computed the row loops request the weights (row_prefetch.hpp).
+// VagaStrata (EXP-0021, decision D-021): unset, 4096 bytes on an x86 CPU with AVX2 and without AVX-512 (a Core Ultra 7
+// 251HX: the rows phase read 40 to 47 instead of 27 to 32 GB/s, the same bits), else 0 (not measured).
 int row_pf_setting() {
     static const int v = [] {
         const char* e = std::getenv("STRATA_ROW_PF");
-        return e != nullptr && e[0] != '\0' ? std::atoi(e) : 0;
+        if (e != nullptr && e[0] != '\0') return std::atoi(e);
+#if defined(STRATA_ROW_PF_X86)
+        return cpu_avx2_ok() && !cpu_avx512_ok() ? 4096 : 0;
+#else
+        return 0;
+#endif
     }();
     return v;
 }
@@ -753,6 +760,11 @@ void native_gu_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* co
         for (; r + 4 <= r1; r += 4) {
             const uint8_t* gr = blob + (size_t) r * f.gu_row;
             const uint8_t* ur = blob + f.up_off + (size_t) r * f.gu_row;
+            if (pf_rows > 0 && r + pf_rows < r1) {
+                const size_t ahead = (size_t) std::min(4, r1 - r - pf_rows) * f.gu_row;
+                row_prefetch_range(gr + (size_t) pf_rows * f.gu_row, ahead, pf_hint);
+                row_prefetch_range(ur + (size_t) pf_rows * f.gu_row, ahead, pf_hint);
+            }
             for (int t = 0; t < nt; ++t) {
                 float g4[4], u4[4];
                 x4->fn(n, g4, gr, f.gu_row, act[t]);
@@ -874,6 +886,8 @@ void native_down_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* 
     if (x4 != nullptr) {
         for (; r + 4 <= r1; r += 4) {
             const uint8_t* dr = blob + f.down_off + (size_t) r * f.d_row;
+            if (pf_rows > 0 && r + pf_rows < r1)
+                row_prefetch_range(dr + (size_t) pf_rows * f.d_row, (size_t) std::min(4, r1 - r - pf_rows) * f.d_row, pf_hint);
             for (int t = 0; t < nt; ++t) {
                 float s4[4];
                 x4->fn(n, s4, dr, f.d_row, hq[t]);

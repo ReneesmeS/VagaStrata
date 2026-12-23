@@ -5,7 +5,7 @@ Usage (from the repository folder, with the .venv Python):
 
     python vaga/quality_check.py --a <run config A> --b <run config B> --label <name>
                                   [--max-new 64] [--near 0.2] [--out research/data/quality.jsonl]
-                                  [--a-drop-arg=--mtp] [--a-set-arg=--prompt-cache=0] [--a-env KEY=VALUE]
+                                  [--a-drop-arg=--draft] [--a-set-arg=--prompt-cache=0] [--a-env KEY=VALUE]
                                   [--b-drop-arg=...] [--b-set-arg=...] [--b-env ...]
 
 A run config is a VagaStrata server config (engine "strata": serve.server starts it) or a llama.cpp config

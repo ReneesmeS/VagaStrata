@@ -3,7 +3,7 @@
 
 Usage (from the repository folder, with the .venv Python):
 
-    python vaga/yardstick.py run --config <run config> --out <RUN.tsv> [--drop-arg=--mtp]
+    python vaga/yardstick.py run --config <run config> --out <RUN.tsv> [--drop-arg=--draft]
            [--set-arg=--resident-budget-gib=14] [--set-arg=--kv=int8] [--env KEY=VALUE] [--gpu-experts [N]]
     python vaga/yardstick.py compare <REF.tsv> <RUN.tsv> [...] [--segments] [--json FILE]
     python vaga/yardstick.py prompt --config <run config> --out <folder> [the same options as run]

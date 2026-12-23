@@ -55,18 +55,11 @@ void unset_env(const char* name) {
 #endif
 }
 
-std::vector<fixture::Kv> arch_keys() {
-    return {fixture::str("general.architecture", "qwen4exp"), fixture::u32("qwen4exp.block_count", 2),
-            fixture::u32("qwen4exp.embedding_length", 256), fixture::u32("qwen4exp.expert_count", 8),
-            fixture::u32("qwen4exp.expert_used_count", 2), fixture::u32("qwen4exp.attention.head_count", 4),
-            fixture::u32("qwen4exp.attention.head_count_kv", 2)};
-}
-
 constexpr uint32_t kF32 = 0, kQ8 = 8, kBf16 = 30;
 
 std::string make(const fs::path& dir, const std::string& file, const std::vector<fixture::Tensor>& tensors) {
     const fs::path p = dir / file;
-    fixture::write(p, arch_keys(), tensors);
+    fixture::write(p, fixture::arch_keys(), tensors);
     return p.string();
 }
 fixture::Tensor t(const std::string& name, uint32_t type, std::vector<uint64_t> shape = {256, 4}, uint8_t seed = 1) {

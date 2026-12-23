@@ -1,4 +1,4 @@
-"""strata_control/split_engine.py (when the all-cards split engine may run) and src/split (no peer access in any path)."""
+"""strata_control/split_engine.py (when the all-cards split engine may run)."""
 
 from __future__ import annotations
 
@@ -675,89 +675,6 @@ class AmdDefault(unittest.TestCase):
                 self.assertTrue(self.run_amd(self.amd(tmp, split_engine="on")).use_split)
         finally:
             S.AUTO_SPLIT_AMD_ARCHS = old
-
-
-class HipArchSources(unittest.TestCase):
-    """The AMD architecture rules that live in the engine sources (the launcher side is AmdDefault): pinned so a refactor cannot drop the guard."""
-
-    SRC = ROOT.parent / "engine" / "src" / "split"
-
-    def text(self, rel):
-        return (self.SRC / rel).read_text(encoding="utf-8")
-
-    def test_the_self_test_runs_before_the_model_loads_on_a_card_nobody_has_run(self):
-        model = self.text("src/model.cpp")
-        i = model.index("void check_cards()")
-        j = model.index("selftest_decide(", i)
-        self.assertLess(j, model.index("float f16_to_f32", i))           # inside check_cards, which Model::Model calls first
-        self.assertIn("FNX_SELFTEST_FAIL", self.text("src/hip/selftest_policy.hpp"))
-        self.assertIn("selftest.cu", self.text("CMakeLists.txt"))
-        self.assertRegex(self.text("src/hip/selftest_policy.hpp"), r'arch_tested\([^)]*\)\s*\{\s*return gcn_arch\.rfind\("gfx1201", 0\) == 0;')
-
-class NoPeerAccess(unittest.TestCase):
-    """Pictures of the rule 'no peer access in any path' for the NVIDIA split: nothing under src/split may call the CUDA peer APIs, and the HIP peer APIs
-    appear in exactly one file, src/split/src/hip/peer.h (AMD only: the owner allowed peer access on the R9700 "if faster, with fallback", 2026-11-02; it runs only
-    after a start probe of every directed pair, and FNX_PEER=0 forces the host exchange). The built NVIDIA engine is also checked with nm in
-    packaging/build_split_cuda.sh."""
-
-    FORBIDDEN = re.compile(r"(cudaDeviceEnablePeerAccess|cudaDeviceDisablePeerAccess|cuCtxEnablePeerAccess|cudaMemcpyPeer(?:Async)?|"
-                           r"cudaMemcpy3DPeer(?:Async)?|cuMemcpyPeer(?:Async)?|cuMemcpy3DPeer(?:Async)?)")
-    FORBIDDEN_HIP = re.compile(r"(hipDeviceEnablePeerAccess|hipDeviceDisablePeerAccess|hipMemcpyPeer(?:Async)?|hipMemcpy3DPeer(?:Async)?|hipCtxEnablePeerAccess)")
-    HIP_PEER_FILE = "src/split/src/hip/peer.h"
-
-    def _code_lines(self):
-        for p in sorted((ROOT.parent / "engine" / "src" / "split").rglob("*")):
-            if p.suffix not in (".cu", ".cuh", ".cpp", ".hpp", ".h"):
-                continue
-            for n, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
-                yield p, n, line, line.split("//", 1)[0]
-
-    def test_no_cuda_peer_call_in_the_engine_sources(self):
-        bad = [f"{p.relative_to(ROOT)}:{n}: {line.strip()[:100]}" for p, n, line, code in self._code_lines() if self.FORBIDDEN.search(code)]
-        self.assertEqual(bad, [], "CUDA peer access in the split engine:\n" + "\n".join(bad))
-
-    def test_hip_peer_calls_only_in_the_one_probed_file(self):
-        bad = [f"{p.relative_to(ROOT.parent / "engine").as_posix()}:{n}: {line.strip()[:100]}" for p, n, line, code in self._code_lines()
-               if self.FORBIDDEN_HIP.search(code) and p.relative_to(ROOT.parent / "engine").as_posix() != self.HIP_PEER_FILE]
-        self.assertEqual(bad, [], "HIP peer access outside " + self.HIP_PEER_FILE + ":\n" + "\n".join(bad))
-
-    def test_the_hip_peer_file_enables_access_but_never_uses_the_copy_engine(self):
-        text = (ROOT.parent / "engine" / self.HIP_PEER_FILE).read_text(encoding="utf-8")
-        code = "\n".join(l.split("//", 1)[0] for l in text.splitlines())
-        self.assertIn("hipDeviceEnablePeerAccess", code)
-        self.assertNotRegex(code, r"hipMemcpy(?:3D)?Peer")   # kernel stores only (the owner's condition), no peer copies
-
-    def test_the_peer_file_is_only_compiled_into_the_hip_build_and_the_default_is_pinned(self):
-        engine = (ROOT.parent / "engine" / "src" / "split" / "src" / "engine.cu").read_text(encoding="utf-8")
-        i = engine.index('#include "hip/peer.h"')
-        self.assertEqual(engine[:i].rstrip().splitlines()[-1].strip(), "#if FNX_HIP")
-        policy = (ROOT.parent / "engine" / "src" / "split" / "src" / "hip" / "peer_policy.hpp").read_text(encoding="utf-8")
-        self.assertRegex(policy, r"constexpr bool PEER_DEFAULT_ON = (false|true);")   # flipped to true only on screens that show it wins
-
-    def test_rccl_is_loaded_at_run_time_never_linked_and_its_default_is_pinned(self):
-        # the packaging rule (coordinator, 11-02): dlopen only, no link; the split must start without librccl, falling back with one line
-        rd = (ROOT.parent / "engine" / "src" / "split" / "src" / "hip" / "rccl_dl.hpp").read_text(encoding="utf-8")
-        self.assertIn("dlopen(", rd)
-        self.assertNotIn("hip_runtime", rd)   # CPU only: tools/rccl_policy_test.cpp forces a missing library without a card
-        self.assertRegex(rd, r"constexpr bool RCCL_DEFAULT_ON = (false|true);")
-        cmake = (ROOT.parent / "engine" / "src" / "split" / "CMakeLists.txt").read_text(encoding="utf-8")
-        self.assertNotRegex(cmake.replace("rccl_policy_test", ""), r"(?i)rccl")   # no find_package(rccl), no -lrccl
-        for p in (ROOT.parent / "engine" / "src" / "split" / "src").rglob("*"):
-            if p.suffix in (".cu", ".cuh", ".cpp", ".hpp", ".h") and p.name not in ("rccl.h", "rccl_dl.hpp", "prefill.cu", "engine.cu", "engine.hpp"):
-                self.assertNotIn("rccl.h>", p.read_text(encoding="utf-8", errors="ignore"), p.name)
-
-    def test_the_peer_probe_and_the_27b_files_are_gone(self):
-        names = {p.name for p in (ROOT.parent / "engine" / "src" / "split" / "src").iterdir()}
-        self.assertNotIn("peer_probe.cu", names)
-        self.assertFalse([n for n in names if n.startswith("s27_")])
-
-    def test_the_licence_and_the_credit_travel_with_the_code(self):
-        lic = (ROOT.parent / "engine" / "third_party" / "sfnx" / "LICENSE").read_text(encoding="utf-8")
-        self.assertIn("John Fink", lic)
-        self.assertIn("MIT License", lic)
-        notice = (ROOT.parent / "engine" / "third_party" / "sfnx" / "NOTICE.md").read_text(encoding="utf-8")
-        self.assertIn("John Fink", notice)
-        self.assertIn("github.com/johnfink8/sfnx", notice)
 
 
 class LaunchManifest(unittest.TestCase):

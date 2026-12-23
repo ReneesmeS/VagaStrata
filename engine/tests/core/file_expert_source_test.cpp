@@ -160,6 +160,7 @@ void test_canonical_layout() {
     FileExpertSource source;
     bool opened = source.open(dir.path.string(), layers, experts, err);
     require(opened, "could not map canonical pack: " + err);
+    require(!source.zc_file_defaults(), "canonical experts.bin pack enabled GGUF-in-place zero-copy defaults");
     require(source.blobs() == layers * experts, "canonical blob count is wrong");
     const uint8_t* first = source.blob(0, 0);
     const uint8_t* second = source.blob(0, 1);
@@ -195,8 +196,8 @@ void test_native_variable_layout() {
     using namespace strata::kernels::cpu;
     constexpr int64_t layers = 2;
     constexpr int64_t experts = 3;
-    constexpr int64_t embedding = 2560;
-    constexpr int64_t feed_forward = 640;
+    constexpr int64_t embedding = H;        // of the shape that this build is made for
+    constexpr int64_t feed_forward = FF;
     TempDirectory dir;
 
     NativeFmt first_fmt, second_fmt;
@@ -226,6 +227,7 @@ void test_native_variable_layout() {
     FileExpertSource source;
     bool opened = source.open(dir.path.string(), layers, experts, err);
     require(opened, "could not map native pack: " + err);
+    require(!source.zc_file_defaults(), "native experts.bin pack enabled GGUF-in-place zero-copy defaults");
     require(source.blobs() == layers * experts, "native blob count is wrong");
     const uint8_t* first = source.blob(0, 0);
     const uint8_t* second = source.blob(0, 1);
@@ -965,6 +967,7 @@ void test_rotating_source(bool rotate, bool pin) {
     }
     require(src.exchanges() == 64, "exchange accounting wrong");
     require(src.rotated_exchanges() == ((rotate && pin) ? 64u : 0u), "rotation accounting wrong");
+    require(src.places_can_move() == !(rotate && pin), "the rotation keeps a map of the places");
     require(src.avoided_exchange_copy_bytes() == ((rotate && pin) ? 64 * bytes : 0u), "avoided bytes wrong");
     std::cout << "rotation integration: rotate=" << rotate << " pinned=" << pin
               << " exchanges=64 commit_ms=" << commit_ms << " exact_bytes=PASS\n";
@@ -1016,6 +1019,7 @@ void test_foresight_exchange(bool two_phase) {
     require(fs.init(1, 1, 5, {0}, {dev}, err), err);   // one slot, depth 4
     fs.verify = true;
     src.set_foresight_swap(&fs);
+    require(!src.places_can_move(), "the swap space keeps a map of the places");
     unsigned long long ptr = 0;
     auto landed = [&](int32_t e) {
         for (int i = 0; i < 5000; ++i) {
@@ -1065,104 +1069,88 @@ void test_foresight_exchange(bool two_phase) {
     src.close();
 }
 
-// STRATA_RAM_ADAPT: an expert read from the file takes the RAM place of another of its layer.
-void test_replace_resident(bool pin) {
+// The RAM copy follows the use: a place changes its owner in two steps, and an expert of another layer may take it.
+void test_vacate_occupy(bool pin) {
     using namespace strata::core;
     using namespace strata::kernels::cpu;
-#if defined(_WIN32)
-    _putenv_s("STRATA_EXCHANGE_ROTATE", "0");
-#else
-    setenv("STRATA_EXCHANGE_ROTATE", "0", 1);
-#endif
+    set_env("STRATA_EXCHANGE_ROTATE", "0");
+    constexpr int64_t kLayers = 2, kExperts = 3;
     TempDirectory dir;
     std::string err;
-    require(expert_layout_load(dir.path.string(), 1, 5, err), err);
-    const size_t bytes = (size_t)BLOB;
-    std::vector<std::vector<uint8_t>> truth(5, std::vector<uint8_t>(bytes));
+    require(expert_layout_load(dir.path.string(), kLayers, kExperts, err), err);
+    const size_t bytes = (size_t) BLOB;
+    std::vector<std::vector<uint8_t>> truth((size_t) (kLayers * kExperts), std::vector<uint8_t>(bytes));
     {
         std::ofstream out(dir.path / "experts.bin", std::ios::binary);
         for (size_t e = 0; e < truth.size(); ++e) {
-            for (size_t i = 0; i < bytes; ++i) truth[e][i] = (uint8_t)((i * 131u + e * 37u) ^ (i >> 8));
-            out.write((const char*)truth[e].data(), (std::streamsize)bytes);
+            for (size_t i = 0; i < bytes; ++i) truth[e][i] = (uint8_t) ((i * 131u + e * 37u) ^ (i >> 8));
+            out.write((const char*) truth[e].data(), (std::streamsize) bytes);
         }
-        require((bool)out, "fixture write failed");
+        require((bool) out, "fixture write failed");
     }
+    auto want = [&](int64_t l, int64_t e) -> const std::vector<uint8_t>& { return truth[(size_t) (l * kExperts + e)]; };
     FileExpertSource src;
     ExpertCache cache;
-    require(src.open(dir.path.string(), 1, 5, err), err);
-    require(cache.open(2, 1, 5, BLOB, err), err);
-    for (int e : {2, 3}) {
-        const int slot = cache.admit(0, e);
-        require(slot >= 0 && cache.fill_slot_blocking(slot, truth[e].data(), err), err);
+    require(src.open(dir.path.string(), kLayers, kExperts, err), err);
+    require(cache.open(2, kLayers, kExperts, BLOB, err), err);
+    int slot[kLayers];
+    for (int64_t l = 0; l < kLayers; ++l) {
+        slot[l] = cache.admit(l, 1);
+        require(slot[l] >= 0 && cache.fill_slot_blocking(slot[l], want(l, 1).data(), err), err);
     }
-    const std::vector<std::pair<int32_t, int32_t>> rank{{0,0},{0,1},{0,2},{0,3},{0,4}};
-    // experts 2 and 3 are in VRAM, the RAM budget holds 0 and 1, expert 4 stays on the file tier
+    // expert 1 of each layer is in VRAM, the RAM budget holds expert 0 of each, the file has expert 2
+    const std::vector<std::pair<int32_t, int32_t>> rank{{0, 0}, {1, 0}, {0, 1}, {1, 1}, {0, 2}, {1, 2}};
     require(src.pin_cache_complement(cache, err, pin, {}, -1, 0, 2 * bytes, &rank), err);
     require(src.reserve_exchanges(1, err), err);
-    require(src.has_resident(0, 0) && src.has_resident(0, 1) && !src.has_resident(0, 4), "fixture residency wrong");
-    std::vector<uint8_t> actual(bytes);
-    auto holds = [&](int e) {
-        const uint8_t* b = src.blob(0, e);
-        return b != nullptr && !std::memcmp(b, truth[(size_t)e].data(), bytes);
+    require(src.has_resident(0, 0) && src.has_resident(1, 0) && !src.has_resident(0, 2), "fixture residency wrong");
+    auto holds = [&](int64_t l, int64_t e) {
+        const uint8_t* b = src.blob(l, e);
+        return b != nullptr && !std::memcmp(b, want(l, e).data(), bytes);
     };
-    require(!src.replace_resident(0, 1, 0), "an expert already in RAM accepted");
-    require(!src.replace_resident(0, 4, 2), "a place the RAM does not hold accepted");
-    require(!src.replace_resident(0, 4, 4) && !src.replace_resident(0, 5, 0) && !src.replace_resident(1, 4, 0),
-            "invalid arguments accepted");
-    require(src.ram_adapts() == 0 && holds(0) && holds(1) && holds(4), "a refused call changed the copy");
-    // a staged exchange owns the tables until it commits
-    require(cudaMemcpy(src.exchange_buffer(0), cache.device_slot(0), bytes, cudaMemcpyDeviceToHost) == cudaSuccess,
-            "D2H eviction failed");
-    require(src.stage_exchange(0, 0, 2, 0), "stage rejected");
-    require(!src.replace_resident(0, 4, 1), "accepted beside a staged exchange");
-    require(cache.fill_slot_blocking(0, truth[0].data(), err), err);
-    require(src.commit_exchanges() == 1, "commit count wrong");   // RAM: 2 (in 0's place) and 1; VRAM: 0 and 3
-    const uint8_t* place = src.blob(0, 1);
-    require(src.replace_resident(0, 4, 1), "replace rejected");
-    require(src.ram_adapts() == 1 && src.has_resident(0, 4) && !src.has_resident(0, 1), "residency wrong");
-    require(src.blob(0, 4) == place && holds(4), "the incoming expert is not in the outgoing one's place");
-    require(holds(1) && holds(2), "another expert's bytes changed");
-    require(src.copy_blob(0, 1, actual.data()) && actual == truth[1], "the outgoing expert is not read from the file");
-    require(!src.transient(0, 4), "resident became transient");
-    if (pin) {
-        require(src.pinned(0, 4) && src.device_alias(0, 4), "mapping lost");
-        require(cudaMemcpy(actual.data(), src.device_alias(0, 4), bytes, cudaMemcpyDeviceToHost) == cudaSuccess,
-                "device alias read failed");
-        require(actual == truth[4], "CUDA alias points at the old expert");
-    }
-    // and back, then an exchange with the VRAM tier still works on the moved place
-    require(src.replace_resident(0, 1, 4) && holds(1) && src.blob(0, 1) == place && !src.has_resident(0, 4),
-            "replace back wrong");
-    require(cudaMemcpy(src.exchange_buffer(0), cache.device_slot(1), bytes, cudaMemcpyDeviceToHost) == cudaSuccess,
-            "D2H eviction failed");
-    require(src.stage_exchange(0, 1, 3, 0), "stage after replace rejected");
-    require(cache.fill_slot_blocking(1, truth[1].data(), err), err);
-    require(src.commit_exchanges() == 1 && src.has_resident(0, 3) && holds(3) && !src.has_resident(0, 1),
-            "exchange after replace wrong");
-    require(src.ram_adapts() == 2, "accounting wrong");
-    // a staged incoming blob: RAM {2,3}, VRAM {0,1}, 4 on the file tier
-    require(!src.replace_resident_staged(0, 4, 3) && src.has_resident(0, 3) && src.ram_adapts() == 2,
-            "an unstaged expert moved");
-    std::string why;
-    set_env("STRATA_UNBUFFERED_LOAD", "1");
-    const bool unbuffered = src.set_unbuffered(0, why);
-    set_env("STRATA_UNBUFFERED_LOAD", nullptr);
-    if (unbuffered && src.stages_blobs()) {
-        require(!src.replace_resident_staged(0, 4, 3) && holds(3), "moved before any demand read");
-        require(!src.has_resident(0, 4) && holds(4), "demand read wrong");   // leaves 4 in a stage buffer
-        require(!src.replace_resident_staged(0, 4, 0) && !src.replace_resident_staged(0, 2, 3),
-                "invalid staged pair accepted");
-        require(src.replace_resident_staged(0, 4, 3) && src.has_resident(0, 4) && !src.has_resident(0, 3),
-                "staged replacement residency wrong");
-        require(src.resident_blob(0, 4) != nullptr && !std::memcmp(src.resident_blob(0, 4), truth[4].data(), bytes),
-                "staged replacement bytes wrong");
-        require(holds(2) && holds(3) && src.ram_adapts() == 3 && src.ram_staged() == 1,
-                "staged replacement changed another expert");
-        std::cout << "replace_resident_staged: pinned=" << pin << " exact_bytes=PASS\n";
-    } else {
-        std::cout << "replace_resident_staged: pinned=" << pin << " unbuffered unavailable here (" << why << "), positive case SKIPPED\n";
-    }
-    std::cout << "replace_resident: pinned=" << pin << " exact_bytes=PASS\n";
+    // the caller asks these two before it takes a place
+    require(src.places_can_move() && src.pinned(0, 0) == pin && !src.pinned(0, 1) && !src.pinned(0, 2), "the wrong places can move");
+    if (!pin) return;   // the card cannot write there
+    auto exchange = [&](int64_t l, int64_t in, int64_t out) {   // the adaptive tier's: `in` to the slot of `out`
+        require(cudaMemcpy(src.exchange_buffer(0), cache.device_slot(slot[l]), bytes, cudaMemcpyDeviceToHost) == cudaSuccess &&
+                src.stage_exchange(l, in, out, 0), "stage rejected");
+        require(cache.fill_slot_blocking(slot[l], want(l, in).data(), err), err);
+        require(src.commit_exchanges() == 1 && src.has_resident(l, out) && !src.has_resident(l, in) && holds(l, out), "exchange wrong");
+    };
+    exchange(0, 0, 1);   // RAM: 0/1 and 1/0
+    // from the file, to the place of an expert of the other layer
+    uint8_t* place = src.vacate(0, 1);
+    require(place != nullptr && !src.has_resident(0, 1) && holds(0, 1), "the outgoing expert is not read from the file");
+    require(src.copy_blob(1, 2, place) && !src.has_resident(1, 2), "an expert is in the copy before its place is given to it");
+    src.occupy(1, 2, place);
+    require(src.blob(1, 2) == place && holds(1, 2) && holds(1, 0) && holds(0, 1) && src.ram_moves() == 1, "the move from the file is wrong");
+    std::vector<uint8_t> actual(bytes);
+    require(src.pinned(1, 2) && cudaMemcpy(actual.data(), src.device_alias(1, 2), bytes, cudaMemcpyDeviceToHost) == cudaSuccess &&
+            actual == want(1, 2), "the card reads other bytes than the moved expert's");
+    exchange(1, 2, 1);   // the adaptive tier still works on the moved place
+    // from the card (a prompt borrows the slot of 0/0)
+    place = src.vacate(1, 0);
+    require(place != nullptr && cudaMemcpy(place, cache.device_slot(slot[0]), bytes, cudaMemcpyDeviceToHost) == cudaSuccess,
+            "the copy from the card failed");
+    src.occupy(0, 0, place);
+    require(src.blob(0, 0) == place && holds(0, 0) && holds(1, 0) && holds(1, 1) && src.ram_moves() == 2, "the move from the card is wrong");
+#if defined(_WIN32)
+    // the copy's size changes: a new piece takes experts, and the first piece goes back
+    require(src.pieces().size() == 1 && src.piece_of(0, 0) == 0 && src.piece_of(1, 0) == -1, "fixture pieces wrong");
+    require(src.add_piece(2 * bytes) && src.pieces().size() == 2 && src.resident_bytes() == 4 * bytes, "no second piece");
+    uint8_t* const fresh = src.pieces()[1].at;
+    require(src.copy_blob(1, 0, fresh + bytes), "the read into the new piece failed");
+    src.occupy(1, 0, fresh + bytes);
+    require(src.piece_of(1, 0) == 1 && src.blob(1, 0) == fresh + bytes && holds(1, 0) && src.pinned(1, 0) &&
+            cudaMemcpy(actual.data(), src.device_alias(1, 0), bytes, cudaMemcpyDeviceToHost) == cudaSuccess && actual == want(1, 0),
+            "an expert in the new piece is wrong");
+    src.drop_piece(0);
+    require(src.pieces().size() == 1 && src.resident_bytes() == 2 * bytes && !src.has_resident(0, 0) && src.has_resident(1, 0) &&
+            src.piece_of(1, 0) == 0 && src.blob(1, 0) == fresh + bytes, "the wrong piece went");
+    for (int64_t l = 0; l < kLayers; ++l)
+        for (int64_t e = 0; e < kExperts; ++e) require(holds(l, e), "an expert is wrong after a piece went");
+    exchange(1, 0, 2);   // the adaptive tier works in the new piece too
+#endif
+    std::cout << "vacate / occupy: exact_bytes=PASS\n";
 }
 
 }  // namespace
@@ -1191,8 +1179,8 @@ int main(int argc, char** argv) {
             test_rotating_source(true, false);
             test_foresight_exchange(false);
             test_foresight_exchange(true);
-            test_replace_resident(true);
-            test_replace_resident(false);
+            test_vacate_occupy(true);
+            test_vacate_occupy(false);
         }
         std::cout << "file_expert_source_test: PASS\n";
         return 0;

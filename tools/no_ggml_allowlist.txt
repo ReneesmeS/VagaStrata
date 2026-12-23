@@ -42,13 +42,9 @@ engine/src/quant/x86/tier_common.hpp
 engine/src/quant/x86/x86_act.inc
 engine/src/quant/x86/x86_dots.inc
 engine/src/quant/x86/x86_helpers.inc
-engine/src/split/src/qdot.cuh
-terminal/ref/tqp/tqp_ref_c.c
 terminal/tools/gen_quant_header.py
 terminal/tools/pack_layer.py
 terminal/tools/strata_tokenizer.py
-terminal/tools/test_quant_header_names.py
-terminal/tools/tqp_ref.py
 tools/check_vendored.py
 
 # derived code with no wording of its own (found by tools/ggml_similarity.py; phaseA-tests/clean/CLEAN-INVENTORY.md)

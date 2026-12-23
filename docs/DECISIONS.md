@@ -241,3 +241,55 @@ Format: number, date, decision, reason, result.
   write speed was +1.4% and the read speed +0.7% (within the noise): the GPU then waits for the PCIe stream.
 - **Result:** docs/RUN.md uses it. The larger gain needs a smaller PCIe share, and the engine default for CPUs without
   AVX-512 is to come; both are in the [roadmap](ROADMAP.md).
+
+## D-022 (2026-12-15): The run config uses the asynchronous adaptive tier
+
+- **Decision:** The run config of [RUN.md](RUN.md) sets `--adapt-async 1 --adapt-swaps 96`: the adaptive tier swaps
+  experts into the expert cache between the verify windows, at most 96 in each round.
+- **Reason:** On the warm server at 256K, the write speed was +7.0% with 192 swaps (2026-12-13) and +7.5% with 96
+  swaps (2026-12-15), and the read speed did not change ([EXP-0022](../research/EXP-0022-lossless-options.md)). The
+  arithmetic does not change: only the time of the swaps changes. The asynchronous tier needs two exchange buffers for
+  each swap. With 192 swaps, the engine page-locks about 0.6 GiB of them; when the RAM copy fills the shared GPU
+  memory, the next page-locked allocation fails, and the server does not start (`pinned-memory-exhausted`). 96 swaps
+  need the page-locked memory of the blocking tier's 192 swaps.
+- **Result:** docs/RUN.md uses both options. The answers are not bit-exact from run to run, as with the adaptive
+  tier (decision D-015).
+
+## D-023 (2026-12-21): The CPU tests of the engine are part of the checks
+
+- **Decision:** After a change of the CPU kernels, the quantization layer, the CPU pool or a CMake file, also run
+  `vaga\test_cpu.cmd` (about 3 minutes). This adds a row to the table of D-016. `engine/third_party/strata-ggml` stays,
+  because it is the reference of these tests.
+- **Reason:** The Python suites and the build do not test the C++ code. The CPU tests compare the kernels with ggml bit
+  for bit, and they need no GPU and no download. The next steps of the roadmap change these kernels.
+- **Result:** 195 tests: 185 passed, 10 skipped on 2026-12-21. `pool_test` and `expert_parity` need a model pack and are
+  skipped; other tests of the pool run.
+
+## D-024 (2026-12-21): Two engine defaults for this machine class
+
+- **Decision:** On Windows, the CPU pool reads the experts outside the RAM copy from the mapped GGUF, without a copy
+  (`STRATA_COLD_OVERLAP` 4). On x86 CPUs with AVX2 and without AVX-512, the row prefetch is 4096 bytes when
+  `STRATA_ROW_PF` is not set. The second part extends D-021 from the run config to the engine.
+- **Reason:** Both keep the output bits, and both are measured on this machine class
+  ([EXP-0027](../research/EXP-0027-same-bits-ports.md), [EXP-0021](../research/EXP-0021-cpu-expert-path-profile.md)).
+- **Result:** `STRATA_COLD_OVERLAP=0` and `STRATA_ROW_PF=0` give the old behaviour.
+
+## D-025 (2026-12-22): The RAM copy follows the use and the free RAM
+
+- **Decision:** With `--resident-experts`, the engine chooses the experts of the RAM copy while it runs, and on Windows
+  it gives parts of the copy back when other programs need RAM. Both work without a switch.
+- **Reason:** With about 20 GiB of free RAM at the start, the server writes 16% faster and reads 2.6 times as fast,
+  together with the dense matrices in blocks ([EXP-0028](../research/EXP-0028-ram-copy-follows-the-use.md),
+  [EXP-0029](../research/EXP-0029-dense-blocks.md)). On a laptop, other programs run beside the server: the engine must
+  not cause writes to the page file ([EXP-0032](../research/EXP-0032-ram-copy-gives-back.md)).
+- **Result:** The output can change as it does with another amount of free RAM (decision D-015).
+
+## D-026 (2026-12-22): DFlash2 is the drafter of the run config
+
+- **Decision:** The run config uses the DFlash2 drafter with `--draft-conf 0.7` in place of the model's draft layer.
+- **Reason:** It writes about 6% faster on the same words, more on code and JSON, and it takes less VRAM. It has no loss
+  of quality: the main model picks each token, and its probabilities differ from those without a drafter no more than
+  between two starts of one setup ([EXP-0030](../research/EXP-0030-dflash2.md)).
+- **Result:** docs/RUN.md has it as the main way and the draft layer as the other one. Its file is a separate download
+  of 0.79 GB.
+

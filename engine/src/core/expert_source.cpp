@@ -1279,8 +1279,13 @@ void FileExpertSource::warm_scored(int64_t layer, const int64_t* experts, const 
 void FileExpertSource::set_io_prefetch(bool on, int threads) {
     io_stop();
     gate_on_ = false;   // the decode gate comes and goes with io prefetch
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)
     if (!on) return;
+#if defined(_WIN32)
+    // EXP-0025: the GGUF in place, mapped. The workers read each predicted expert into a stage buffer with buffered
+    // ReadFile calls on handles of their own (read_cached); experts.bin and the unbuffered tier read as before.
+    if (base_ == nullptr || unmapped_ || paths_.empty() || role_ptr_.empty() || !direct_.empty()) return;
+#else
     if (base_ == nullptr || paths_.empty() || !direct_.empty()) return;   // unbuffered readers batch their own reads
     std::vector<int> fds;
     for (const std::string& path : paths_) {
@@ -1293,6 +1298,7 @@ void FileExpertSource::set_io_prefetch(bool on, int threads) {
         fds.push_back(fd);
     }
     io_fds_ = std::move(fds);
+#endif
     {
         std::lock_guard<std::mutex> lk(stage_mu_);
         for (uint64_t b : layer_blob_bytes_) stage_blob_ = std::max(stage_blob_, b);
@@ -1350,6 +1356,54 @@ void FileExpertSource::io_stop() {
     io_quit_ = false;
 }
 
+namespace {
+// EXP-0025: a helper thread of the decode (the router look-ahead, the read-ahead workers) runs on the E-cores of a
+// hybrid CPU, with Windows' power throttling off. The CPU pool and the host thread hold the P-cores (--pool-affinity
+// p-cores), and a thread without an explicit QoS can run at the E-cores' low clock (EcoQoS). The experiment's switch
+// is removed (decision D-009).
+void place_decode_helper(const char* what, std::atomic<bool>& said) {
+#if defined(_WIN32)
+    THREAD_POWER_THROTTLING_STATE pt{};
+    pt.Version = THREAD_POWER_THROTTLING_CURRENT_VERSION;
+    pt.ControlMask = THREAD_POWER_THROTTLING_EXECUTION_SPEED;
+    pt.StateMask = 0;   // the execution speed is not throttled (HighQoS)
+    const bool qos = SetThreadInformation(GetCurrentThread(), ThreadPowerThrottling, &pt, sizeof pt) != 0;
+    std::vector<ULONG> ids;
+    ULONG len = 0;
+    (void) GetSystemCpuSetInformation(nullptr, 0, &len, GetCurrentProcess(), 0);
+    if (len > 0) {
+        std::vector<uint8_t> buf(len);
+        if (GetSystemCpuSetInformation((PSYSTEM_CPU_SET_INFORMATION) buf.data(), len, &len, GetCurrentProcess(), 0)) {
+            BYTE lo = 255, hi = 0;
+            for (ULONG at = 0; at < len;) {
+                const auto* e = (const SYSTEM_CPU_SET_INFORMATION*) (buf.data() + at);
+                if (e->Type == CpuSetInformation) {
+                    lo = std::min(lo, e->CpuSet.EfficiencyClass);
+                    hi = std::max(hi, e->CpuSet.EfficiencyClass);
+                }
+                at += e->Size;
+            }
+            if (hi > lo)   // a hybrid CPU: the CPU sets of the lowest efficiency class are the E-cores
+                for (ULONG at = 0; at < len;) {
+                    const auto* e = (const SYSTEM_CPU_SET_INFORMATION*) (buf.data() + at);
+                    if (e->Type == CpuSetInformation && e->CpuSet.EfficiencyClass == lo) ids.push_back(e->CpuSet.Id);
+                    at += e->Size;
+                }
+        }
+    }
+    const bool placed = !ids.empty() && SetThreadSelectedCpuSets(GetCurrentThread(), ids.data(), (ULONG) ids.size()) != 0;
+    if (!said.exchange(true)) {
+        const std::string where = placed ? "on the " + std::to_string(ids.size()) + " E-cores" : "placement unchanged";
+        std::fprintf(stderr, "strata generate: decode helper thread (%s): power throttling %s, %s\n", what,
+                     qos ? "off" : "unchanged", where.c_str());
+    }
+#else
+    (void) what;
+    (void) said;
+#endif
+}
+}  // namespace
+
 void FileExpertSource::io_enqueue(int64_t layer, int64_t expert, bool ahead) {
     {
         std::lock_guard<std::mutex> lk(io_mu_);
@@ -1366,6 +1420,10 @@ void FileExpertSource::io_enqueue(int64_t layer, int64_t expert, bool ahead) {
 // staged, and otherwise reads the whole blob into a staging buffer (copy_from_files preads what is not cached).
 void FileExpertSource::io_worker() {
     strata::platform::name_this_thread("strata-io");
+#if defined(_WIN32)
+    static std::atomic<bool> said{false};
+    place_decode_helper("the read-ahead workers", said);
+#endif
     for (;;) {
         int32_t layer, expert;
         bool ahead = true;   // a prediction (marked for the used / unused count), not a layer's own demand read
@@ -1450,11 +1508,13 @@ void FileExpertSource::io_worker() {
 #endif
             continue;
         }
+#if defined(__linux__)   // (elsewhere no residency query: the stage claim below decides)
         uint64_t total = 0;
         if (cached_bytes(layer, expert, total, false) >= total) {
             io_pf_skips_.fetch_add(1, std::memory_order_relaxed);
             continue;
         }
+#endif
         size_t v = 0;
         bool fill = false;
         uint8_t* dst = nullptr;
@@ -1466,7 +1526,16 @@ void FileExpertSource::io_worker() {
             stage_pf_[v] = 1;
             dst = stage_buf_[v].get();
         }
+        [[maybe_unused]] const auto tr = std::chrono::steady_clock::now();
         const bool ok = copy_from_files(layer, expert, dst);
+#if defined(_WIN32)
+        if (ok) {   // counted as the Linux workers' preads are (the "io path" statistics)
+            io_pread_bytes_.fetch_add(layer_blob_bytes_[(size_t) layer], std::memory_order_relaxed);
+            io_pread_us_.fetch_add((uint64_t) std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - tr).count(),
+                                   std::memory_order_relaxed);
+            io_pread_n_.fetch_add(1, std::memory_order_relaxed);
+        }
+#endif
         io_pf_blobs_.fetch_add(1, std::memory_order_relaxed);
         if (ok) file_read_bytes_.fetch_add(layer_blob_bytes_[(size_t) layer], std::memory_order_relaxed);
         if (ok) note_rate(layer_blob_bytes_[(size_t) layer]);
@@ -1687,11 +1756,17 @@ bool FileExpertSource::open(const std::string& pack_dir, int64_t n_layers, int64
     return true;
 }
 
+#if defined(_WIN32)
+static void free_piece(const FileExpertSource::Piece& p);
+#endif
 void FileExpertSource::close() {
     prefetch_end();
-    ram_stop();
     io_stop();
     inputs_.clear();
+#if defined(_WIN32)
+    for (const Piece& p : pieces_) free_piece(p);
+#endif
+    pieces_.clear();
     if (complement_arena_ != nullptr) {
         if (complement_pinned_ && !complement_registered_) (void) cudaFreeHost(complement_arena_);
         else {
@@ -1713,7 +1788,7 @@ void FileExpertSource::close() {
     staged_.clear();
     exchange_storage_.clear();
     exchanges_ = 0;
-    file_reads_.store(0);
+    file_reads_.store(0); zc_reads_.store(0); zc_bytes_.store(0);
     complement_arena_ = nullptr;
     complement_host_ = nullptr;
     complement_device_ = nullptr;
@@ -1881,6 +1956,8 @@ bool FileExpertSource::open_gguf(std::string& err) {
 #endif
                 maps_.push_back(m);
                 paths_.push_back(path);
+                static std::atomic<uint64_t> opened{0};
+                files_id_ = ++opened;
                 it = index.emplace(path, maps_.size() - 1).first;
             }
             const Map& m = maps_[it->second];
@@ -1941,6 +2018,9 @@ bool FileExpertSource::copy_from_files(int64_t layer, int64_t expert, uint8_t* d
     }
 #endif
     if (!role_ptr_.empty()) {
+#if defined(_WIN32)
+        if (read_cached(layer, expert, dst)) return true;
+#endif
         if (unmapped_) return false;   // drop_mapping closed the GGUF views: only the unbuffered reads remain
         uint64_t at = 0;
         for (int r = 0; r < 3; ++r) {
@@ -1956,6 +2036,56 @@ bool FileExpertSource::copy_from_files(int64_t layer, int64_t expert, uint8_t* d
     std::memcpy(dst, b, (size_t) layer_blob_bytes_[(size_t) layer]);
     return true;
 }
+
+// The read of an expert on Windows (EXP-0025). A thread that copies from the mapping takes one page fault after the other
+// (about 1 GB/s for all threads, EXP-0024), and the pages stay in the engine's working set; a buffered ReadFile asks the
+// file cache for the whole slice at once, and threads with handles of their own read in parallel (one shared synchronous
+// handle reads one call at a time). The offsets are those of spans(): the view of each file starts at its offset 0.
+#if defined(_WIN32)
+bool FileExpertSource::read_cached(int64_t layer, int64_t expert, uint8_t* dst) const {
+    struct Handles {   // this thread's, one for each file; closed when the thread ends
+        std::vector<void*> h;
+        uint64_t id = 0;
+        void close() { for (void* x : h) if (x != nullptr) CloseHandle((HANDLE) x); }
+        ~Handles() { close(); }
+    };
+    thread_local Handles mine;
+    std::vector<void*>& handles = mine.h;
+    if (mine.id != files_id_) {
+        mine.close();
+        mine.id = files_id_;
+        handles.assign(paths_.size(), nullptr);
+        for (size_t f = 0; f < paths_.size(); ++f) {
+            const int wide = MultiByteToWideChar(CP_UTF8, 0, paths_[f].c_str(), -1, nullptr, 0);
+            std::vector<wchar_t> w((size_t) (wide > 0 ? wide : 1), L'\0');
+            if (wide > 0) MultiByteToWideChar(CP_UTF8, 0, paths_[f].c_str(), -1, w.data(), wide);
+            const HANDLE h = CreateFileW(w.data(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                         nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, nullptr);
+            handles[f] = h == INVALID_HANDLE_VALUE ? nullptr : (void*) h;
+        }
+    }
+    uint64_t at = 0;
+    for (int r = 0; r < 3; ++r) {
+        const size_t i = (size_t) (3 * layer + r);
+        const size_t f = (size_t) role_file_[i];
+        if (f >= handles.size() || handles[f] == nullptr) return false;
+        const uint64_t per = role_bytes_[i];
+        const uint64_t off = (uint64_t) (role_ptr_[i] - maps_[f].base) + (uint64_t) expert * per;
+        for (uint64_t done = 0; done < per;) {
+            OVERLAPPED ov{};
+            const uint64_t pos = off + done;
+            ov.Offset = (DWORD) pos;
+            ov.OffsetHigh = (DWORD) (pos >> 32);
+            const DWORD want = (DWORD) std::min<uint64_t>(per - done, 1ull << 30);
+            DWORD got = 0;
+            if (!ReadFile((HANDLE) handles[f], dst + at + done, want, &got, &ov) || got == 0) return false;
+            done += got;
+        }
+        at += per;
+    }
+    return true;
+}
+#endif
 
 // NAN879-LAB diagnostic (see expert_source.hpp).  Plain buffered reads of the very byte ranges
 // read_direct just delivered - an independent channel through the file cache.  The offsets are
@@ -2502,8 +2632,20 @@ void FileExpertSource::claim_todo(int64_t layer, const int64_t* experts, int64_t
     // the mapping (its three tensors' rows), not assembled into a stage buffer first.  Decided here, before the lock.
     zc_keys_.clear();
     std::vector<char> zc_ok;
-    if (zc && !role_ptr_.empty() && !unmapped_ && direct_.empty() && strata::kernels::cpu::expert_layout().native &&
+    if (zc && layer >= 0 && layer < n_layers_ && n_expert_ > 0 && !role_ptr_.empty() && !unmapped_ && direct_.empty() &&
+        (size_t) (3 * layer + 2) < role_ptr_.size() && role_ptr_.size() == role_bytes_.size() &&
+        strata::kernels::cpu::expert_layout().native &&
         strata::kernels::cpu::expert_layout().fmt[(size_t) layer].tail_off == 0) {
+#if defined(_WIN32)
+        bool roles_valid = true;
+        for (int r = 0; r < 3; ++r) {
+            const size_t idx = (size_t) (3 * layer + r);
+            if (role_ptr_[idx] == nullptr || role_bytes_[idx] == 0) {
+                roles_valid = false;
+                break;
+            }
+        }
+#endif
         zc_ok.assign((size_t) n, 0);
         for (int64_t i = 0; i < n; ++i) {
             const int64_t e = experts[i];
@@ -2511,9 +2653,14 @@ void FileExpertSource::claim_todo(int64_t layer, const int64_t* experts, int64_t
             const size_t index = (size_t) layer * (size_t) n_expert_ + (size_t) e;
             if (complement_ready_ && resident_blob(index) != nullptr) continue;   // in the RAM copy: no residency query
             if (!override_.empty() && override_[index] != nullptr) continue;
+#if defined(_WIN32)
+            // Windows has no mincore(): MapViewOfFile shards serve zero-copy directly, warmed via PrefetchVirtualMemory below.
+            zc_ok[(size_t) i] = roles_valid ? 1 : 0;
+#else
             uint64_t total = 0;
             const uint64_t c = cached_bytes(layer, e, total, true);
             zc_ok[(size_t) i] = total > 0 && c >= total ? 1 : 0;   // no residency query (not Linux): never
+#endif
         }
     }
     // experts.bin with io prefetch: a blob whose pages are cached is handed out as the mapping (io_blob); only the
@@ -2540,7 +2687,10 @@ void FileExpertSource::claim_todo(int64_t layer, const int64_t* experts, int64_t
             if (!override_.empty() && override_[index] != nullptr) continue;
             if (only_uncached && !cold[(size_t) i] && stage_of_.find(layer * n_expert_ + e) == stage_of_.end()) continue;
             if (!zc_ok.empty() && zc_ok[(size_t) i] && stage_of_.find(layer * n_expert_ + e) == stage_of_.end()) {
-                zc_keys_.push_back(layer * n_expert_ + e);   // read from the mapping by the kernels themselves
+                const int64_t key = layer * n_expert_ + e;
+                if (std::find(zc_keys_.begin(), zc_keys_.end(), key) == zc_keys_.end()) {
+                    zc_keys_.push_back(key);   // read from the mapping by the kernels themselves
+                }
                 continue;
             }
             size_t v = 0;
@@ -2559,6 +2709,35 @@ void FileExpertSource::claim_todo(int64_t layer, const int64_t* experts, int64_t
             }
         }
     }
+#if defined(_WIN32)
+    if (!zc_keys_.empty() && layer >= 0 && layer < n_layers_ && n_expert_ > 0 &&
+        (size_t) (3 * layer + 2) < role_ptr_.size() && role_ptr_.size() == role_bytes_.size()) {
+        using Pvm = BOOL(WINAPI*)(HANDLE, ULONG_PTR, PWIN32_MEMORY_RANGE_ENTRY, ULONG);
+        static const Pvm pvm = [] {
+            const char* v = std::getenv("STRATA_FETCH_PVM");
+            if (v != nullptr && std::atoi(v) == 0) return (Pvm) nullptr;
+            HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+            return k32 != nullptr ? (Pvm) (void*) GetProcAddress(k32, "PrefetchVirtualMemory") : nullptr;
+        }();
+        if (pvm != nullptr) {
+            std::vector<WIN32_MEMORY_RANGE_ENTRY> ranges;
+            ranges.reserve(zc_keys_.size() * 3);
+            for (const int64_t key : zc_keys_) {
+                const int64_t e = key % n_expert_;
+                if (e < 0 || e >= n_expert_) continue;
+                for (int r = 0; r < 3; ++r) {
+                    const size_t idx = (size_t) (3 * layer + r);
+                    if (role_ptr_[idx] == nullptr || role_bytes_[idx] == 0) continue;
+                    ranges.push_back({(PVOID) (role_ptr_[idx] + (size_t) ((uint64_t) e * role_bytes_[idx])),
+                                      (SIZE_T) role_bytes_[idx]});
+                }
+            }
+            if (!ranges.empty()) {
+                (void) pvm(GetCurrentProcess(), (ULONG_PTR) ranges.size(), ranges.data(), 0);
+            }
+        }
+    }
+#endif
 }
 
 // 149-cold STRATA_COLD_OVERLAP=1: the claimed blobs are read on background threads (the decode thread computes the
@@ -2573,11 +2752,11 @@ int64_t FileExpertSource::prefetch_begin(int64_t layer, const int64_t* experts, 
     prefetch_end();
     async_todo_.clear();
     async_fill_us_ = 0;
-    static const int mode_env = [] {   // as the dispatch reads it (0.2.0: unset = 4 for the GGUF read in place on Linux)
+    static const int mode_env = [] {   // as the dispatch reads it (unset = 4 for mapped GGUF-in-place sources)
         const char* v = std::getenv("STRATA_COLD_OVERLAP");
         return v == nullptr || v[0] == '\0' ? -1 : std::atoi(v);
     }();
-    const int mode = mode_env >= 0 ? mode_env : (linux_file_defaults() ? 4 : 0);
+    const int mode = mode_env >= 0 ? mode_env : (zc_file_defaults() ? 4 : 0);
     claim_todo(layer, experts, n, async_todo_, pending, mode >= 3);
     if (mode == 4) {   // zero-copy only: the blobs that must be read are read here, as `prefetch` reads them
         const auto t0 = std::chrono::steady_clock::now();
@@ -2649,16 +2828,25 @@ int64_t FileExpertSource::wait_landed(int64_t layer, const int64_t* experts, int
 }
 
 bool FileExpertSource::zc_roles(int64_t layer, int64_t expert, const uint8_t** p) {
+    if (unmapped_ || !direct_.empty() || layer < 0 || expert < 0 || layer >= n_layers_ || expert >= n_expert_ ||
+        (size_t) (3 * layer + 2) >= role_ptr_.size() || role_ptr_.size() != role_bytes_.size())
+        return false;
     const int64_t key = layer * n_expert_ + expert;
     if (std::find(zc_keys_.begin(), zc_keys_.end(), key) == zc_keys_.end()) return false;
     for (int r = 0; r < 3; ++r) {
         const size_t i = (size_t) (3 * layer + r);
+        if (role_ptr_[i] == nullptr) return false;
         p[r] = role_ptr_[i] + (size_t) ((uint64_t) expert * role_bytes_[i]);
     }
+    if (zc_read_.size() < 4096) zc_read_.push_back(key);
     file_read_bytes_.fetch_add(layer_blob_bytes_[(size_t) layer], std::memory_order_relaxed);
     if (complement_ready_) file_reads_.fetch_add(1, std::memory_order_relaxed);
     reads_.fetch_add(1, std::memory_order_relaxed);
+    zc_reads_.fetch_add(1, std::memory_order_relaxed);
+    zc_bytes_.fetch_add(layer_blob_bytes_[(size_t) layer], std::memory_order_relaxed);
+#if !defined(_WIN32)   // (Windows admits an expert without a residency query: nobody knows if the page cache held it)
     if (io_stats_) io_cached_.fetch_add(layer_blob_bytes_[(size_t) layer], std::memory_order_relaxed);
+#endif
     if (gate_on_ && tl_decode) gate_c_.fetch_add(layer_blob_bytes_[(size_t) layer], std::memory_order_relaxed);
     return true;
 }
@@ -3577,6 +3765,8 @@ bool RouterLookahead::start(std::vector<std::vector<uint16_t>> routers, int64_t 
     thread_ = std::thread([this] {
         strata::platform::name_this_thread("strata-lookahead");
         strata::aux_cpus::pin_current_thread();
+        static std::atomic<bool> said{false};
+        place_decode_helper("the router look-ahead", said);
         run();
     });
     return true;
@@ -3817,8 +4007,11 @@ void RouterLookahead::run() {
                 pmask_[(size_t) (layer * 3 * words_ + i)].store(sm[(size_t) i], std::memory_order_relaxed);
             pstamp_[(size_t) layer].store(sgen + 1, std::memory_order_release);
         }
+        const auto tw = std::chrono::steady_clock::now();
         if (scored) src_->warm_scored(layer, want.data(), wconf.data(), (int64_t) want.size(), dj + 1);
         else src_->warm(layer, want.data(), (int64_t) want.size());
+        warm_us_.fetch_add((uint64_t) std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - tw).count(),
+                           std::memory_order_relaxed);
         if (fs != nullptr && dj == 0)   // the next layer only: a deeper guess is too often wrong to spend a copy on
             for (const int64_t e : want) fs->predict(src_, layer, (int32_t) e);
         predicted_.fetch_add((int64_t) want.size(), std::memory_order_relaxed);
@@ -4019,6 +4212,34 @@ uint64_t FileExpertSource::release(int64_t layer, int64_t expert) {
 /// after the copy, also during a 32K-token prompt; 1 GiB keeps about 0.5 GiB more.  Upstream keeps 2 GiB with two or
 /// more GPUs (#3725).
 static constexpr uint64_t kOneGpuSharedReserveMiB = 1024;
+
+static constexpr uint64_t kPieceBytes = 1ull << 30;
+static void free_piece(const FileExpertSource::Piece& p) {
+    if (!p.registered) { (void) cudaFreeHost(p.at); return; }
+    (void) cudaHostUnregister(p.at);
+    (void) VirtualFree(p.at, 0, MEM_RELEASE);
+}
+/// Page-locks `p.bytes`.  Windows refuses a page-locked allocation for which the page file must grow, and keeps its commit charge
+/// (EXP-0011).  It grows the page file for ordinary memory, so with little free commit the piece is ordinary memory, registered afterwards.
+static bool alloc_piece(FileExpertSource::Piece& p) {
+    MEMORYSTATUSEX ms{};
+    ms.dwLength = sizeof(ms);
+    p.registered = GlobalMemoryStatusEx(&ms) && ms.ullAvailPageFile < p.bytes + (1ull << 30);
+    void *host = nullptr, *device = nullptr;
+    if (p.registered) {
+        host = VirtualAlloc(nullptr, (size_t) p.bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        if (host != nullptr && cudaHostRegister(host, (size_t) p.bytes, cudaHostRegisterMapped | cudaHostRegisterPortable) != cudaSuccess) {
+            (void) VirtualFree(host, 0, MEM_RELEASE);
+            host = nullptr;
+        }
+    } else if (cudaHostAlloc(&host, (size_t) p.bytes, cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess) host = nullptr;
+    p.at = (uint8_t*) host;
+    const bool ok = host != nullptr && cudaHostGetDevicePointer(&device, host, 0) == cudaSuccess && device != nullptr;
+    p.device = (const uint8_t*) device;
+    if (host != nullptr && !ok) free_piece(p);
+    if (!ok) (void) cudaGetLastError();
+    return ok;
+}
 #endif
 
 bool FileExpertSource::pin_cache_complement(
@@ -4413,7 +4634,12 @@ bool FileExpertSource::pin_cache_complement(
 #if defined(__linux__)
     NumaComplementPlacement numa;   ///< STRATA_NUMA_SPLIT step B; inert unless the live pool split on real nodes
 #endif
+    std::vector<Piece> pieces;
     auto release = [&]() {
+#if defined(_WIN32)
+        for (const Piece& p : pieces) free_piece(p);
+#endif
+        pieces.clear();
         if (arena == nullptr) return;
         if (pinned_ok) (void) cudaFreeHost(arena);
         else {
@@ -4508,6 +4734,38 @@ bool FileExpertSource::pin_cache_complement(
                                  "nothing placed\n");
         }
 #endif
+#if defined(_WIN32)
+        const char* const rotate = std::getenv("STRATA_EXCHANGE_ROTATE");   // =1: it keeps a map of one block
+        if (pin && !paced && (rotate == nullptr || std::strcmp(rotate, "1") != 0)) {   // in pieces: the experts in their planned order, each whole in one piece
+            std::vector<size_t> order;
+            for (size_t i = 0; i < offsets.size(); ++i)
+                if (offsets[i] != kNoComplement) order.push_back(i);
+            std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return offsets[a] < offsets[b]; });
+            const auto size_of = [&](size_t i) { return layer_blob_bytes_[i / (size_t) n_expert_]; };
+            size_t done = 0;
+            uint64_t taken = 0;
+            while (done < order.size()) {
+                size_t end = done;
+                Piece p;
+                while (end < order.size() && p.bytes + size_of(order[end]) <= kPieceBytes) p.bytes += size_of(order[end++]);
+                if (!alloc_piece(p)) break;
+                pieces.push_back(p);
+                taken += p.bytes;
+                for (uint8_t* at = p.at; done < end; at += size_of(order[done++]))
+                    offsets[order[done]] = (uint64_t) (at - pieces.front().at);
+            }
+            if (!pieces.empty()) {   // (else the ways below try the whole copy)
+                if (done < order.size())
+                    std::fprintf(stderr, "FileExpertSource: Windows page-locks no more memory: %zu of %zu experts are in the RAM copy\n", done, order.size());
+                for (; done < order.size(); ++done) offsets[order[done]] = kNoComplement;
+                bytes = taken;
+                host = device = pieces.front().at;
+                pinned_ok = true;
+                note = "page-locked and mapped, in " + std::to_string(pieces.size()) + " pieces, " +
+                       std::to_string(std::count_if(pieces.begin(), pieces.end(), [](const Piece& p) { return p.registered; })) + " of them registered (little free commit)";
+            }
+        }
+#endif
         // VagaStrata (research/EXP-0011): on Windows a refused cudaHostAlloc keeps its commit charge (measured: 26.4 ->
         // 40.4 GiB in use for a 14 GiB copy), the pageable copy below charges it again, and the next page-locked buffer
         // (the verify windows' staging) then fails with pinned-memory-exhausted.  The refusal comes when the page files
@@ -4518,7 +4776,7 @@ bool FileExpertSource::pin_cache_complement(
         // succeeds, same output; the prompt path reads 2.6% slower from a registered copy than from a cudaHostAlloc'd one.
         bool register_after = false;
 #if defined(_WIN32)
-        if (pin && !paced) {
+        if (pin && !paced && pieces.empty()) {
             MEMORYSTATUSEX ms{};
             ms.dwLength = sizeof(ms);
             if (GlobalMemoryStatusEx(&ms) && (uint64_t) ms.ullAvailPageFile < bytes + (1ull << 30)) {
@@ -4530,7 +4788,7 @@ bool FileExpertSource::pin_cache_complement(
             }
         }
 #endif
-        if (pin && !paced && !register_after) {
+        if (pin && !paced && !register_after && pieces.empty() && bytes > 0) {
             const cudaError_t allocated = cudaHostAlloc(&arena, (size_t) bytes,
                                                          cudaHostAllocMapped | cudaHostAllocPortable);
             if (allocated == cudaSuccess) {
@@ -4554,7 +4812,7 @@ bool FileExpertSource::pin_cache_complement(
                 arena = nullptr;
             }
         }
-        if (arena == nullptr) {
+        if (arena == nullptr && pieces.empty()) {
             if (!note.empty()) {
                 std::fprintf(stderr, "FileExpertSource: %s; trying pageable memory\n", note.c_str());
                 log_complement_memory("before pageable allocation", bytes);
@@ -4725,7 +4983,7 @@ bool FileExpertSource::pin_cache_complement(
                 note += (note.empty() ? "" : "; ") + lr.note;
             }
         }
-        host = (const uint8_t*) arena;
+        if (pieces.empty()) host = (const uint8_t*) arena;
     }
 
     // Copied layer by layer on a few threads: the page faults of the mapped file are the cost, and they overlap.
@@ -4774,7 +5032,7 @@ bool FileExpertSource::pin_cache_complement(
                 const size_t index = (size_t) layer * (size_t) n_expert_ + (size_t) expert;
                 const uint64_t offset = offsets[index];
                 if (offset == kNoComplement) continue;
-                if (offset > bytes || blob_bytes > bytes - offset) {
+                if (pieces.empty() && (offset > bytes || blob_bytes > bytes - offset)) {
                     fail("FileExpertSource: invalid blob bounds while building the cache complement");
                     return;
                 }
@@ -4855,7 +5113,7 @@ bool FileExpertSource::pin_cache_complement(
     if (maps_.empty() && !unmapped_) (void) VirtualUnlock((LPVOID) base_, (SIZE_T) mapped_bytes_);
     for (const Map& m : maps_) if (!m.closed) (void) VirtualUnlock((LPVOID) m.base, (SIZE_T) m.bytes);
 #endif
-    if (std::getenv("STRATA_VERIFY_COMPLEMENT") != nullptr && host != nullptr && bytes > 0) {
+    if (std::getenv("STRATA_VERIFY_COMPLEMENT") != nullptr && host != nullptr && bytes > 0 && pieces.empty()) {
         // tests: the copy's checksum (FNV-1a of each 1 GiB piece on its own thread, then of those), any reader
         constexpr uint64_t kPiece = 1ull << 30;
         const size_t pieces = (size_t) ((bytes + kPiece - 1) / kPiece);
@@ -4876,6 +5134,7 @@ bool FileExpertSource::pin_cache_complement(
     }
 
     complement_arena_ = arena;
+    pieces_ = std::move(pieces);
     complement_host_ = host;
     complement_device_ = device;
     complement_bytes_ = bytes;
@@ -5077,8 +5336,7 @@ int64_t FileExpertSource::commit_exchanges() {
             continue;
         }
         const uint64_t at = complement_offsets_[x.in];
-        if (src != nullptr && at != kNoComplement && at <= complement_bytes_ && x.bytes <= complement_bytes_ - at &&
-            complement_host_ != nullptr) {
+        if (src != nullptr && at != kNoComplement && complement_host_ != nullptr) {
             std::memcpy((uint8_t*) complement_host_ + (size_t) at, src, (size_t) x.bytes);
             if (detail::exchange_cache_complement(complement_offsets_, x.in, x.out)) ++n;
         }
@@ -5090,190 +5348,55 @@ int64_t FileExpertSource::commit_exchanges() {
     return n;
 }
 
-bool FileExpertSource::replace_resident(int64_t layer, int64_t in, int64_t out) {
-    if (!complement_ready_ || complement_host_ == nullptr || exchange_storage_.active() || !staged_.empty() ||
-        layer < 0 || layer >= n_layers_ || in < 0 || out < 0 || in >= n_expert_ || out >= n_expert_ || in == out)
-        return false;
-    const size_t i_in = (size_t) layer * (size_t) n_expert_ + (size_t) in;
-    const size_t i_out = (size_t) layer * (size_t) n_expert_ + (size_t) out;
-    if (i_in >= complement_offsets_.size() || i_out >= complement_offsets_.size()) return false;
-    if (!override_.empty() && (override_[i_in] != nullptr || override_[i_out] != nullptr)) return false;
-    const uint64_t at = complement_offsets_[i_out], bytes = layer_blob_bytes_[(size_t) layer];
-    if (at == kNoComplement || complement_offsets_[i_in] != kNoComplement || at > complement_bytes_ ||
-        bytes > complement_bytes_ - at) return false;
-    (void) at;
-    // read beside the copy first: a failed read leaves `out` where it was
-    if (ram_adapt_buf_.size() < (size_t) bytes) ram_adapt_buf_.resize((size_t) bytes);
-    const auto t0 = std::chrono::steady_clock::now();
-    if (!copy_from_files(layer, in, ram_adapt_buf_.data())) return false;
-    file_us_.fetch_add((uint64_t) std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count(),
-                       std::memory_order_relaxed);
-    file_read_bytes_.fetch_add(bytes, std::memory_order_relaxed);
-    return install_resident(layer, in, out, ram_adapt_buf_.data());
+uint8_t* FileExpertSource::vacate(int64_t layer, int64_t out) {
+    uint64_t& at = complement_offsets_[(size_t) layer * (size_t) n_expert_ + (size_t) out];
+    return (uint8_t*) complement_host_ + (size_t) std::exchange(at, kNoComplement);
 }
 
-bool FileExpertSource::replace_resident_staged(int64_t layer, int64_t in, int64_t out) {
-    if (!complement_ready_ || complement_host_ == nullptr || exchange_storage_.active() || !staged_.empty() ||
-        layer < 0 || layer >= n_layers_ || in < 0 || out < 0 || in >= n_expert_ || out >= n_expert_ || in == out)
-        return false;
-    const size_t i_in = (size_t) layer * (size_t) n_expert_ + (size_t) in;
-    const size_t i_out = (size_t) layer * (size_t) n_expert_ + (size_t) out;
-    if (i_in >= complement_offsets_.size() || i_out >= complement_offsets_.size()) return false;
-    if (!override_.empty() && (override_[i_in] != nullptr || override_[i_out] != nullptr)) return false;
-    const uint64_t at = complement_offsets_[i_out], bytes = layer_blob_bytes_[(size_t) layer];
-    if (at == kNoComplement || complement_offsets_[i_in] != kNoComplement || at > complement_bytes_ ||
-        bytes > complement_bytes_ - at || bytes > stage_blob_) return false;
-    ForesightSwap* fs = fs_swap_.load(std::memory_order_acquire);
-    bool moved = false;
-    {
-        // held across the copy: claim_stage cannot hand the buffer to another blob meanwhile
-        std::lock_guard<std::mutex> lk(stage_mu_);
-        const auto it = stage_of_.find((int64_t) i_in);
-        if (it == stage_of_.end() || stage_busy_[it->second] || stage_key_[it->second] != (int64_t) i_in) return false;
-        if (fs != nullptr) fs->hold(layer, (int32_t) out);
-        std::memcpy((uint8_t*) complement_host_ + (size_t) at, stage_buf_[it->second].get(), (size_t) bytes);
-        moved = detail::exchange_cache_complement(complement_offsets_, i_out, i_in);
-        if (fs != nullptr) fs->unhold(layer, (int32_t) out);
-    }
-    if (moved) { ++ram_adapts_; ++ram_staged_; }
-    return moved;
+void FileExpertSource::occupy(int64_t layer, int64_t in, const uint8_t* place) {
+    complement_offsets_[(size_t) layer * (size_t) n_expert_ + (size_t) in] = (uint64_t) (place - (const uint8_t*) complement_host_);
+    ++ram_moves_;
 }
 
-// `in`'s bytes (src) into `out`'s place of the compact copy, and the two offsets swapped - the checks again, as the caller
-// may have read `src` a while ago (149-prefetch: ram_install)
-bool FileExpertSource::install_resident(int64_t layer, int64_t in, int64_t out, const uint8_t* src) {
-    if (!complement_ready_ || complement_host_ == nullptr || exchange_storage_.active() || !staged_.empty() ||
-        layer < 0 || layer >= n_layers_ || in < 0 || out < 0 || in >= n_expert_ || out >= n_expert_ || in == out || src == nullptr)
-        return false;
-    const size_t i_in = (size_t) layer * (size_t) n_expert_ + (size_t) in;
-    const size_t i_out = (size_t) layer * (size_t) n_expert_ + (size_t) out;
-    if (i_in >= complement_offsets_.size() || i_out >= complement_offsets_.size()) return false;
-    if (!override_.empty() && (override_[i_in] != nullptr || override_[i_out] != nullptr)) return false;
-    const uint64_t at = complement_offsets_[i_out], bytes = layer_blob_bytes_[(size_t) layer];
-    if (at == kNoComplement || complement_offsets_[i_in] != kNoComplement || at > complement_bytes_ ||
-        bytes > complement_bytes_ - at) return false;
-    // #2134: a Foresight slot may be copying out of `out`'s place right now; it is dropped (never served) before the place is rewritten
-    ForesightSwap* fs = fs_swap_.load(std::memory_order_acquire);
-    if (fs != nullptr) fs->hold(layer, (int32_t) out);
-    std::memcpy((uint8_t*) complement_host_ + (size_t) at, src, (size_t) bytes);
-    const bool moved = detail::exchange_cache_complement(complement_offsets_, i_out, i_in);
-    if (fs != nullptr) fs->unhold(layer, (int32_t) out);
-    if (!moved) return false;
-    ++ram_adapts_;
+int FileExpertSource::piece_of(int64_t layer, int64_t expert) const {
+    const uint64_t at = complement_offsets_[(size_t) layer * (size_t) n_expert_ + (size_t) expert];
+    if (at == kNoComplement) return -1;
+    const uint8_t* const p = complement_host_ + (size_t) at;
+    for (size_t k = 0; k < pieces_.size(); ++k)
+        if (p >= pieces_[k].at && p < pieces_[k].at + pieces_[k].bytes) return (int) k;
+    return -1;
+}
+
+void FileExpertSource::drop_piece(int piece) {
+    for (int64_t l = 0; l < n_layers_; ++l)
+        for (int64_t e = 0; e < n_expert_; ++e)
+            if (piece_of(l, e) == piece) complement_offsets_[(size_t) (l * n_expert_ + e)] = kNoComplement;
+    complement_bytes_ -= pieces_[(size_t) piece].bytes;
+    complement_pin_limit_ = complement_bytes_;
+#if defined(_WIN32)
+    free_piece(pieces_[(size_t) piece]);
+#endif
+    pieces_.erase(pieces_.begin() + piece);
+}
+
+bool FileExpertSource::add_piece(uint64_t bytes) {
+#if defined(_WIN32)
+    uint64_t pool = 0, used = 0;
+    std::string why;
+    int device = 0;
+    cudaDeviceProp prop{};
+    if (cudaGetDevice(&device) != cudaSuccess || cudaGetDeviceProperties(&prop, device) != cudaSuccess ||
+        !strata::platform::gpu_shared_memory_pool(prop.luid, pool, used, why) || pool < used + bytes + (kOneGpuSharedReserveMiB << 20)) return false;
+    Piece p;
+    p.bytes = bytes;
+    if (!alloc_piece(p)) return false;
+    pieces_.push_back(p);
+    complement_bytes_ += bytes;
+    complement_pin_limit_ = complement_bytes_;
     return true;
-}
-
-// ---- 149-prefetch: staged promotions.  The read of `in` runs on this source's own thread (one at a time: the drive's
-// queue stays the decode's first); the install is the decode thread's (ram_install, at a window boundary).
-bool FileExpertSource::ram_stage(int64_t layer, int64_t in, int64_t out) {
-    if (!complement_ready_ || complement_host_ == nullptr || layer < 0 || layer >= n_layers_ || in < 0 || out < 0 ||
-        in >= n_expert_ || out >= n_expert_ || in == out)
-        return false;
-    {
-        std::lock_guard<std::mutex> lk(ram_mu_);
-        static const size_t cap = [] {
-            const char* v = std::getenv("STRATA_RAM_ADAPT_QUEUE");
-            return v != nullptr ? (size_t) std::max(1, std::atoi(v)) : (size_t) 64;
-        }();
-        if (ram_jobs_.size() >= cap) return false;
-        for (const auto& j : ram_jobs_)
-            if (j->layer == layer && (j->in == in || j->out == out || j->in == out || j->out == in)) return false;
-        auto j = std::make_unique<RamJob>();
-        j->layer = layer; j->in = in; j->out = out; j->state = 0;
-        ram_jobs_.push_back(std::move(j));
-        if (!ram_thread_.joinable()) {
-            ram_quit_ = false;
-            ram_thread_ = std::thread([this] { ram_worker(); });
-        }
-    }
-    ram_cv_.notify_one();
-    return true;
-}
-
-bool FileExpertSource::ram_queued(int64_t layer, int64_t expert) const {
-    std::lock_guard<std::mutex> lk(ram_mu_);
-    for (const auto& j : ram_jobs_)
-        if (j->layer == layer && (j->in == expert || j->out == expert)) return true;
-    return false;
-}
-
-void FileExpertSource::ram_worker() {
-    strata::platform::name_this_thread("strata-ram");
-    for (;;) {
-        RamJob* job = nullptr;
-        {
-            std::unique_lock<std::mutex> lk(ram_mu_);
-            ram_cv_.wait(lk, [&] {
-                if (ram_quit_) return true;
-                for (const auto& j : ram_jobs_)
-                    if (j->state == 0) return true;
-                return false;
-            });
-            if (ram_quit_) return;
-            for (const auto& j : ram_jobs_)
-                if (j->state == 0) { job = j.get(); break; }
-            job->state = 1;
-        }
-        const uint64_t bytes = layer_blob_bytes_[(size_t) job->layer];
-        job->buf.resize((size_t) bytes);
-        const auto t0 = std::chrono::steady_clock::now();
-        const bool ok = copy_from_files(job->layer, job->in, job->buf.data());
-        file_us_.fetch_add((uint64_t) std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count(),
-                           std::memory_order_relaxed);
-        if (ok) {
-            file_read_bytes_.fetch_add(bytes, std::memory_order_relaxed);
-            ram_staged_reads_.fetch_add(1, std::memory_order_relaxed);
-        }
-        std::lock_guard<std::mutex> lk(ram_mu_);
-        job->state = ok ? 2 : 3;
-    }
-}
-
-int64_t FileExpertSource::ram_install(const int32_t* host_res, int64_t n_expert) {
-    std::vector<std::unique_ptr<RamJob>> done;
-    {
-        std::lock_guard<std::mutex> lk(ram_mu_);
-        for (auto it = ram_jobs_.begin(); it != ram_jobs_.end();) {
-            if ((*it)->state >= 2) { done.push_back(std::move(*it)); it = ram_jobs_.erase(it); }
-            else ++it;
-        }
-    }
-    int64_t n = 0;
-    for (const auto& j : done) {
-        if (j->state != 2) { ram_install_skips_.fetch_add(1, std::memory_order_relaxed); continue; }
-        if (host_res != nullptr && (host_res[(size_t) (j->layer * n_expert + j->in)] >= 0 ||
-                                    host_res[(size_t) (j->layer * n_expert + j->out)] >= 0)) {
-            ram_install_gpu_.fetch_add(1, std::memory_order_relaxed);   // the GPU tier took one of them meanwhile
-            continue;
-        }
-        if (install_resident(j->layer, j->in, j->out, j->buf.data())) ++n;
-        else ram_install_skips_.fetch_add(1, std::memory_order_relaxed);
-    }
-    return n;
-}
-
-void FileExpertSource::ram_stop() {
-    {
-        std::lock_guard<std::mutex> lk(ram_mu_);
-        ram_quit_ = true;
-    }
-    ram_cv_.notify_all();
-    if (ram_thread_.joinable()) ram_thread_.join();
-    std::lock_guard<std::mutex> lk(ram_mu_);
-    ram_jobs_.clear();
-    ram_quit_ = false;
-}
-
-int FileExpertSource::tier_of(int64_t layer, int64_t expert) const {
-    if (layer < 0 || expert < 0 || layer >= n_layers_ || expert >= n_expert_) return 2;
-    const size_t index = (size_t) layer * (size_t) n_expert_ + (size_t) expert;
-    if (complement_ready_ && resident_blob(index) != nullptr) return 0;
-#if defined(__linux__)
-    uint64_t total = 0;
-    const uint64_t c = cached_bytes(layer, expert, total, false);
-    return total > 0 && c >= total ? 1 : 2;
 #else
-    return 2;
+    (void) bytes;
+    return false;
 #endif
 }
 
@@ -5283,8 +5406,7 @@ void FileExpertSource::commit_copies() {
     for (const Exchange& x : staged_) {
         const uint8_t* src = override_.empty() ? nullptr : override_[x.out];
         const uint64_t at = complement_offsets_[x.in];
-        if (src != nullptr && at != kNoComplement && at <= complement_bytes_ && x.bytes <= complement_bytes_ - at &&
-            complement_host_ != nullptr)
+        if (src != nullptr && at != kNoComplement && complement_host_ != nullptr)
             std::memcpy((uint8_t*) complement_host_ + (size_t) at, src, (size_t) x.bytes);
     }
 }
@@ -5305,8 +5427,8 @@ int64_t FileExpertSource::commit_flip() {
         }
         const uint64_t at = complement_offsets_[x.in];
         // the same test as commit_copies: an exchange whose bytes were copied is the one that flips
-        if (src != nullptr && at != kNoComplement && at <= complement_bytes_ && x.bytes <= complement_bytes_ - at &&
-            complement_host_ != nullptr && detail::exchange_cache_complement(complement_offsets_, x.in, x.out))
+        if (src != nullptr && at != kNoComplement && complement_host_ != nullptr &&
+            detail::exchange_cache_complement(complement_offsets_, x.in, x.out))
             ++n;
         override_[x.out] = nullptr;
     }
@@ -5416,6 +5538,8 @@ const uint8_t* FileExpertSource::device_alias(int64_t layer, int64_t expert) con
     if (!soft_in_.empty() && soft_in_[index] != SIZE_MAX)   // soft_commit_exchanges: out is read from its exchange buffer
         return override_.empty() || override_[index] == nullptr || xstage_dev_ == nullptr
                    ? nullptr : xstage_dev_ + (size_t) (override_[index] - xstage_);
+    if (const int k = pieces_.empty() ? -1 : piece_of(layer, expert); k >= 0)
+        return pieces_[(size_t) k].device + (complement_host_ + (size_t) complement_offsets_[index] - pieces_[(size_t) k].at);
     return complement_device_ + (size_t) complement_offsets_[index];
 }
 
@@ -5619,12 +5743,12 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
     const auto c0 = std::chrono::steady_clock::now();
     const FileExpertSource::DecodeScope decode_scope;   // 149 STRATA_IO_PF_GATE: this thread reads for the decode
     // 149-cold STRATA_COLD_OVERLAP: 0 off, 1 overlap, 2 measure only, 3 overlap + zero-copy, 4 zero-copy only.
-    // 0.2.0: unset, 4 for the GGUF read in place on Linux (zero-copy needs the page cache's residency query), else 0
+    // Unset = 4 for mapped GGUF-in-place sources (`zc_file_defaults`), else 0.
     static const int cold_env = [] {
         const char* v = std::getenv("STRATA_COLD_OVERLAP");
         return v == nullptr || v[0] == '\0' ? -1 : std::clamp(std::atoi(v), 0, 4);
     }();
-    d.cold_mode = cold_env >= 0 ? cold_env : (d.src != nullptr && d.src->linux_file_defaults() ? 4 : 0);
+    d.cold_mode = cold_env >= 0 ? cold_env : (d.src != nullptr && d.src->zc_file_defaults() ? 4 : 0);
     pt("begin");
     d.src->begin_layer(d.layers, ids, n_tok * k);
     pt("begun");

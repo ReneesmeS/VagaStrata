@@ -7,12 +7,10 @@ Runs, each in its own step with its own timeout, in a scratch folder (build tree
   py-tests        pytest tests/   (without terminal/tests/snapshot, which has its own step)
   py-serve        pytest terminal/serve/
   py-tools        pytest terminal/tools/test_*.py
-  py-optional     terminal/tools/dflash2, terminal/tools/trellis tests; need torch and are skipped without it
-  host-typecheck  app/host: npm run typecheck
-  host-test       app/host: npm test (a per-test timeout, so a hang fails one test instead of the run)
-  host-build      app/host: npm run build
+  py-optional     terminal/tools/dflash2 tests; need torch and are skipped without it
   snapshot        pytest terminal/tests/snapshot (the config snapshot of the four entry points; needs Node 24)
-  docs            local links in the current pages (tools/check_links.py), the release manifest, the capability table and the bench results index (--check)
+  docs            local links in the current pages (tools/check_links.py), the settings register (--check), the vendored ggml and
+                  gguf-py manifest, and the ggml provenance allowlist
 
 Prints one table: passed / failed / skipped / not run, per step, with the reason for every skip and every "not run".
 A step that cannot run because a tool is missing (Node, cmake, a compiler, pytest, torch) is "not run" and says which tool;
@@ -21,9 +19,10 @@ it is never reported as a pass.  The exit code is 1 when anything failed or time
 
     python tools/check                      everything above
     python tools/check --only cmake-cpu,py-tools
-    python tools/check --skip host-build --json result.json
+    python tools/check --skip snapshot --json result.json
     python tools/check --list
-Backend, model and browser tests are separate commands (see the CI workflows in .github/workflows); they are not part of this one.
+The engine build, the benchmarks and the server checks are separate commands (docs/BENCHMARK.md, decision D-016); they are not part
+of this one.
 """
 import argparse
 import glob
@@ -40,14 +39,13 @@ import xml.etree.ElementTree as ET
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WIN = os.name == "nt"
-HOST = os.path.join(ROOT, "app", "host")
 TERMINAL = os.path.join(ROOT, "terminal")
 ENGINE = os.path.join(ROOT, "engine")
 NODE_MIN = (24, 12)
 
 # step name -> default timeout in seconds (explicit, per step; --timeout-scale multiplies them)
 TIMEOUTS = {"cmake-cpu": 1800, "py-tests": 3600, "py-serve": 1800, "py-tools": 1200, "py-optional": 900,
-            "host-typecheck": 600, "host-test": 1800, "host-build": 600, "snapshot": 900, "docs": 300}
+            "snapshot": 900, "docs": 300}
 STEPS = list(TIMEOUTS)
 
 
@@ -342,67 +340,15 @@ def step_optional(ctx):
         if not have_module(mod):
             r.reason = "%s is not installed for %s (terminal/tools/dflash2 tests need torch)" % (what, sys.executable)
             return r
-    return step_pytest("py-optional", ["terminal/tools/dflash2", "terminal/tools/trellis"], cwd=TERMINAL)(ctx)
-
-
-def npm_cmd():
-    return shutil.which("npm.cmd" if WIN else "npm") or shutil.which("npm")
-
-
-def host_ready(ctx, r):
-    """Node, npm and app/host/node_modules. Installs the packages with `npm ci` when they are missing."""
-    node, why = node_version()
-    if not node:
-        r.reason = why
-        return False
-    if not npm_cmd():
-        r.reason = "npm is not installed"
-        return False
-    if os.path.isdir(os.path.join(HOST, "node_modules", ".bin")) or ctx.npm_ready:
-        return True
-    log = ctx.scratch.path("npm-ci.log")
-    rc, _ = run_cmd([npm_cmd(), "ci", "--no-audit", "--no-fund"], HOST, ctx.scratch.env(), 900, log)
-    if rc != 0:
-        r.reason = "npm ci could not install app/host's packages (no network?); log " + log
-        return False
-    ctx.npm_ready = True
-    return True
-
-
-def step_npm(name, script, args=()):
-    def run(ctx):
-        r = Result(name)
-        if not host_ready(ctx, r):
-            return r
-        log = ctx.scratch.path(name + ".log")
-        junit = ctx.scratch.path(name + ".xml")
-        cmd = [npm_cmd(), "run", script]
-        if name == "host-test":
-            # the junit file gives the counts and the skip reasons; spec goes to the log
-            cmd += ["--", "--test-reporter=spec", "--test-reporter-destination=stdout", "--test-reporter=junit",
-                    "--test-reporter-destination=" + junit]
-        rc, secs = run_cmd(cmd, HOST, ctx.scratch.env({"STRATA_TEST_TIMEOUT_MS": "180000"}), ctx.timeout(name), log)
-        r.seconds = secs
-        if name == "host-test" and os.path.exists(junit):
-            parse_junit(junit, r)
-            # node writes suites and tests as testcases; a suite-level failure has no testcase of its own
-        elif name == "host-test":
-            summary = {m.group(1): int(m.group(2)) for m in re.finditer(r"^\W*(tests|pass|fail|cancelled|skipped)\s+(\d+)\s*$",
-                                                                       open(log, "rb").read().decode("utf-8", "replace"), re.M)}
-            r.passed, r.failed, r.skipped = summary.get("pass", 0), summary.get("fail", 0) + summary.get("cancelled", 0), summary.get("skipped", 0)
-            if r.skipped:
-                r.skips["(node:test gives no reason in this report)"] = r.skipped
-        return finish(r, rc, rc is None, log)
-    return run
+    return step_pytest("py-optional", ["terminal/tools/dflash2"], cwd=TERMINAL)(ctx)
 
 
 def step_docs(ctx):
-    """The documentation checks that need no tools but Python: links, release manifest, capability table, bench index, settings register, the vendored ggml manifest."""
+    """The documentation checks that need no tools but Python: links, the settings register, the vendored ggml manifest, the ggml allowlist."""
     r = Result("docs")
     log = ctx.scratch.path("docs.log")
     r.log = log
-    for label, script, args in (("links", "check_links.py", ()), ("release manifest", "release_manifest.py", ("--check",)),
-                                ("capability table", "capability_table.py", ("--check",)), ("bench results index", "bench_results_index.py", ("--check",)), ("settings register", "settings_register.py", ("--check",)),
+    for label, script, args in (("links", "check_links.py", ()), ("settings register", "settings_register.py", ("--check",)),
                                 ("vendored ggml and gguf-py (engine/third_party/strata-ggml, strata-gguf-py)", "check_vendored.py", ()),
                                 ("no new ggml / llama.cpp provenance without an allowlist entry (tools/no_ggml_allowlist.txt)", "check_no_ggml.py", ("--sources",))):
         path = os.path.join(ROOT, "tools", script)
@@ -431,9 +377,6 @@ STEP_FUNCS = {
     "py-serve": step_pytest("py-serve", ["terminal/serve"], cwd=TERMINAL),
     "py-tools": step_pytest("py-tools", ["terminal/tools/test_*.py", "tools/test_*.py"], cwd=TERMINAL),
     "py-optional": step_optional,
-    "host-typecheck": step_npm("host-typecheck", "typecheck"),
-    "host-test": step_npm("host-test", "test"),
-    "host-build": step_npm("host-build", "build"),
     "snapshot": step_pytest("snapshot", ["terminal/tests/snapshot"], need_node=True, cwd=TERMINAL),
     "docs": step_docs,
 }
@@ -441,7 +384,7 @@ STEP_FUNCS = {
 
 class Ctx:
     def __init__(self, scratch, scale, jobs, shard=None):
-        self.scratch, self.scale, self.jobs, self.npm_ready, self.shard = scratch, scale, jobs, False, shard
+        self.scratch, self.scale, self.jobs, self.shard = scratch, scale, jobs, shard
 
     def timeout(self, name):
         return int(TIMEOUTS[name] * self.scale)
@@ -458,6 +401,15 @@ def table(results):
         if i == 0:
             out.append("  ".join("-" * x for x in w))
     return "\n".join(out)
+
+
+def written():
+    """The bytes written to the drives since the computer started (None without psutil): the tests must not wear the SSD."""
+    try:
+        import psutil
+        return psutil.disk_io_counters().write_bytes
+    except (ImportError, AttributeError):
+        return None
 
 
 def main(argv=None):
@@ -495,13 +447,15 @@ def main(argv=None):
     try:
         for s in want:
             print("... %s" % s, flush=True)
+            before = written()
             try:
                 r = STEP_FUNCS[s](ctx)
             except Exception as e:  # noqa: BLE001  a bug in this script is a failure, never a pass
                 r = Result(s)
                 r.status, r.reason = "failed", "tools/check itself failed: %r" % (e,)
                 r.failures.append(r.reason)
-            print("    %s %s" % (s, r.status), flush=True)
+            print("    %s %s%s" % (s, r.status, "" if before is None else ", %.1f GB written to the drives meanwhile (all programs)" % (
+                (written() - before) / 1e9)), flush=True)
             results.append(r)
         print()
         print(table(results))

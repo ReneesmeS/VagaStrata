@@ -36,6 +36,12 @@ class SettingsRegister(unittest.TestCase):
         self.assertEqual(missing, [], "the engine reads settings that are not in terminal/data/settings-register.json "
                                       "(run python tools/settings_register.py and give each a status): " + ", ".join(missing[:20]))
 
+    def test_register_has_no_orphans(self):
+        retired = {e["name"] for e in self.entries if e.get("status") == "retired" and e.get("retired_in")}
+        orphans = sorted(self.registered - self.engine - retired)
+        self.assertEqual(orphans, [], "listed in the register but read by no engine code (remove them, or mark them "
+                                      "status=retired with retired_in=<version>): " + ", ".join(orphans[:20]))
+
     def test_names_are_unique_and_sorted(self):
         names = [e["name"] for e in self.entries]
         self.assertEqual(names, sorted(set(names)))
@@ -84,6 +90,9 @@ class LaunchSettings(unittest.TestCase):
         for flag in ("--thinking", "--tier", "--vram-budget-gib", "--ram-budget-gib", "--turbo-ssd", "--cpu-coexec"):
             self.assertIn(flag, flags)
             self.assertIn(flag, text)
+
+    def test_entries_are_whole_and_still_defined(self):
+        self.assertEqual(sr.launch_setting_problems(), [])
 
     def test_a_dead_entry_is_caught(self):
         bad = sr.launch_setting_problems([{"name": "--gone", "kind": "launcher-flag", "family": "x", "status": "opt-in", "note": "n", "where": {"terminal/setup.py": "--no-such-flag-anywhere"}}])

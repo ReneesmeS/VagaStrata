@@ -4,8 +4,8 @@
 // With STRATA_HC_Q8=1 `load` also copies the GGUF's Q8_0 hyper-connection rows of its layers (and the final mixer's) to the
 // card; the search priced a stage without them (0.32 GiB of 2.2 GiB on the 48-layer UD-Q4_K_XL file, a 421 MiB WARNING on
 // every start of a two-card `--layer-split auto`).  The test builds a synthetic GGUF with two layers of projections, their
-// Q8_0 hyper-connection rows and the final mixer, and checks for each stage range that the price equals what `load` took
-// (every matrix is under 1 MiB here, so both are exact payload sums) and that a stage's price counts its own layers' rows only.
+// Q8_0 hyper-connection rows and the final mixer, and checks for each stage range that the price is the payload that `load`
+// uploads and one block for the gaps, that it covers what `load` took, and that it counts the stage's own layers' rows only.
 // Needs a CUDA device for the arena (exits 77 without one).
 #include "gguf_fixture.hpp"
 
@@ -49,13 +49,6 @@ struct TempDir {
 
 constexpr uint64_t NE0 = 256, NE1 = 4;
 constexpr uint64_t Q8_BYTES = NE0 / 32 * 34 * NE1;   // 1088 B: a Q8_0 matrix of 256 x 4
-
-std::vector<fixture::Kv> arch_keys() {
-    return {fixture::str("general.architecture", "qwen4exp"), fixture::u32("qwen4exp.block_count", 48),
-            fixture::u32("qwen4exp.embedding_length", 2560), fixture::u32("qwen4exp.expert_count", 512),
-            fixture::u32("qwen4exp.expert_used_count", 10), fixture::u32("qwen4exp.attention.head_count", 24),
-            fixture::u32("qwen4exp.attention.head_count_kv", 2)};
-}
 
 const std::vector<std::string>& names() {
     static const std::vector<std::string> n = {
@@ -142,21 +135,22 @@ int main() {
     std::vector<fixture::Tensor> tensors;
     uint8_t seed = 1;
     for (const auto& n : names()) tensors.push_back({n, {NE0, NE1}, 8, seed++});
-    fixture::write(shard, arch_keys(), tensors);
+    fixture::write(shard, fixture::arch_keys(), tensors);
 
-    std::printf("1. STRATA_HC_Q8=1: the price of a stage's projections is what load allocates\n");
+    std::printf("1. STRATA_HC_Q8=1: the price of a stage's projections covers what load allocates\n");
+    constexpr uint64_t kGaps = NativeDense::kBlock;
     // qkv of the layer + the layer's hc rows + the final mixer and the PLE key (every stage loads both)
     const Stage s0 = run(pack, shard, 0, 1);   // blk.0: qkv + 3 hc rows; output_hc_down
     const Stage s1 = run(pack, shard, 1, 2);   // blk.1: qkv + 2 hc rows; output_hc_down
     const Stage s01 = run(pack, shard, 0, 2);
     check(s0.ok && s1.ok && s01.ok, "the three loads work " + s0.err + s1.err + s01.err);
-    check(s0.priced == (1 + 3 + 1 + 1) * Q8_BYTES, "layers [0, 1): qkv + three hc rows + output_hc_down + the PLE key (blk.1: another stage's layer) priced");
-    check(s1.priced == (1 + 2 + 1 + 1) * Q8_BYTES, "layers [1, 2): qkv + two hc rows + output_hc_down + the PLE key priced");
-    check(s01.priced == (2 + 5 + 1 + 1) * Q8_BYTES, "layers [0, 2): every row priced once");
-    check(s0.priced == s0.loaded, "layers [0, 1): priced == allocated by load (" + std::to_string(s0.priced) + " / " + std::to_string(s0.loaded) + ")");
-    check(s1.priced == s1.loaded, "layers [1, 2): priced == allocated by load (" + std::to_string(s1.priced) + " / " + std::to_string(s1.loaded) + ")");
-    check(s01.priced == s01.loaded, "layers [0, 2): priced == allocated by load (" + std::to_string(s01.priced) + " / " + std::to_string(s01.loaded) + ")");
-    check(s0.weights == s0.loaded && s1.weights == s1.loaded, "weight_bytes() counts the hc rows too");
+    check(s0.priced == (1 + 3 + 1 + 1) * Q8_BYTES + kGaps, "layers [0, 1): qkv + three hc rows + output_hc_down + the PLE key (blk.1: another stage's layer) priced");
+    check(s1.priced == (1 + 2 + 1 + 1) * Q8_BYTES + kGaps, "layers [1, 2): qkv + two hc rows + output_hc_down + the PLE key priced");
+    check(s01.priced == (2 + 5 + 1 + 1) * Q8_BYTES + kGaps, "layers [0, 2): every row priced once");
+    check(s0.loaded == NativeDense::kBlock && s0.loaded <= s0.priced, "layers [0, 1): one block, and the price covers it (" + std::to_string(s0.priced) + " / " + std::to_string(s0.loaded) + ")");
+    check(s1.loaded == NativeDense::kBlock && s1.loaded <= s1.priced, "layers [1, 2): one block, and the price covers it (" + std::to_string(s1.priced) + " / " + std::to_string(s1.loaded) + ")");
+    check(s01.loaded == NativeDense::kBlock && s01.loaded <= s01.priced, "layers [0, 2): one block, and the price covers it (" + std::to_string(s01.priced) + " / " + std::to_string(s01.loaded) + ")");
+    check(s0.weights + kGaps == s0.priced && s1.weights + kGaps == s1.priced, "weight_bytes() counts the hc rows too");
 
     std::printf(g_fail ? "native_dense_price_test: %d FAILED\n" : "native_dense_price_test: all passed\n", g_fail);
     return g_fail ? 1 : 0;

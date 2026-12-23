@@ -46,7 +46,8 @@ at the start, and the machine.
    .venv\Scripts\python.exe vaga\bench.py --config <run config> --label <label> --prompt-tokens 512,4096
    ```
 
-3. To remove an engine option, use `--drop-arg=--mtp`. To set one, use `--set-arg=--max-context=131072`.
+3. To remove an engine option, use `--drop-arg=--draft` (this one switches the DFlash2 drafter off). To set one, use
+   `--set-arg=--max-context=131072`.
    To use another engine binary, use `--exe <exe>` and `--commit <commit of that build>`.
 
 ## Compare two setups
@@ -79,8 +80,14 @@ EXP-0015).
 
    The options of a setup are those of `bench.py`: `--exe`, `--commit`, `--drop-arg`, `--set-arg` and `--env`.
    To measure a run config as it is, leave the budget out in both setups, and start them with the same free RAM.
-3. To make the table again later: `.venv\Scripts\python.exe vaga\bench_warm.py --compare <A> <B>`.
-4. To run the comparison in three parts, use `--sessions 1` three times, and swap A and B in the second part. The
+3. For a change of the expert cache, the RAM copy or the reads from the model file, add `--mixed`. Each request then
+   has a text of another kind (prose, C++, docs, Python, JSON, CUDA) and another task. Without it, all requests have
+   the same text, and the caches hold its experts after the first request. The texts are files of this repository:
+   compare only sessions of one run.
+4. To measure a start with less free RAM, add `--free-start-gib <N>`. The script holds RAM so that N GiB are free
+   before each session.
+5. To make the table again later: `.venv\Scripts\python.exe vaga\bench_warm.py --compare <A> <B>`.
+6. To run the comparison in three parts, use `--sessions 1` three times, and swap A and B in the second part. The
    sessions are then in the order A, B, B, A, A, B, and `--compare` joins the sessions of each label
    ([EXP-0020](../research/EXP-0020-draft-layer-1207.md)).
 
@@ -103,20 +110,28 @@ speed falls about 7% from the first to the last request of a session.
 Free RAM: a prompt reads the experts outside the RAM copy through the mapped model file, and free RAM falls by up to
 their size [E]. With the KV cache in VRAM, free RAM fell to the 1.5 GiB limit of the RAM guard in a session with 19.9
 GiB at the start (2026-12-06). With the KV cache in RAM, the lowest free RAM was 21.2 to 21.5 GiB below that at the
-start ([EXP-0019](../research/EXP-0019-kv-in-ram.md)). The script therefore waits for 24 GiB of free RAM before each
-session (`--min-free-start-gib`), and stops when free RAM stays lower.
+start ([EXP-0019](../research/EXP-0019-kv-in-ram.md)). Since 2026-12-22, it was 5.2 GiB with 24.5 GiB at the start, and
+3.5 GiB with 20.5 GiB ([EXP-0032](../research/EXP-0032-ram-copy-gives-back.md)). The speed depends on the RAM copy, so
+the script waits for 24 GiB of free RAM before each session (`--min-free-start-gib`), and stops when free RAM stays
+lower.
 
 ## Read the results
 
-- **Free RAM.** The RAM copy holds as many experts as fit in free RAM minus 4 GiB, and at most what the shared GPU
-  memory allows (about 15 GiB with the KV cache in VRAM, 12.7 GiB with the KV cache in RAM). Compare only runs with
-  about the same free RAM at start (`ram_available_gib_at_start`).
+- **Free RAM.** At the start, the RAM copy takes as many experts as fit in free RAM minus 5 GiB, and at most what the
+  shared GPU memory allows (about 15 GiB with the KV cache in VRAM, 13.1 GiB with the KV cache in RAM). Compare only
+  runs with about the same free RAM at start (`ram_available_gib_at_start`). When free RAM falls below 3.5 GiB during a
+  session, the copy gets smaller; the engine log then says `the RAM copy gives RAM back`.
 - **95% range.** A range that contains 0% shows no clear change. With 3 runs or sessions of each setup, the range
   is wide. An A/A comparison (the same setup as A and B) shows the resolution of a method.
-- **Draft acceptance.** With the draft layer, the speed depends on how many drafts the model accepts
+- **Draft acceptance.** With a drafter, the speed depends on how many drafts the model accepts
   (`draft_accept_rate`). The accepted share changes with the text that the model writes.
 - **Heat.** Each run starts at 55 C or cooler (`--cooldown-c`). Look at `gpu_temp_peak_c` and `sm_clock_mean_mhz`
   if a run is much slower than the others.
+- **Other programs.** A run starts only when no other program uses the CPU or the GPU. The script waits, then it stops
+  with "the machine is busy" and names the programs. During a run it adds up the CPU time and the RAM of the other
+  programs (`other_cpu_pct`, `other_ram_grown_gib`; the work of Windows itself is not in them). Above 8% of the CPU or
+  0.5 GiB of new RAM, the run gets the status `disturbed`. The script repeats it, at most two times, and the
+  comparison leaves it out.
 - **Output.** VagaStrata's output can change from run to run, also with greedy decoding; llama.cpp's does not.
   The adaptive tier and the draft policy cause it ([EXP-0010](../research/EXP-0010-quality-gate.md)). The same
   tokens are therefore not a check between VagaStrata builds, unless both runs use `--adapt-swaps 0` and no drafts.
@@ -129,10 +144,11 @@ adaptive tier, no PCIe share, the same expert cache and no CPU share in prompt r
 ([EXP-0019](../research/EXP-0019-kv-in-ram.md)):
 
 ```bat
-.venv\Scripts\python.exe vaga\bench.py --config <run config> --label <label> --prompt-tokens 4096 --drop-arg=--mtp --set-arg=--suffix-draft=0 --set-arg=--adapt-swaps=0 --set-arg=--pcie-frac=0 --set-arg=--expert-cache=64 --env STRATA_PREFILL_CPU_SHARE=0
+.venv\Scripts\python.exe vaga\bench.py --config <run config> --label <label> --prompt-tokens 4096 --drop-arg=--draft --set-arg=--suffix-draft=0 --set-arg=--adapt-swaps=0 --set-arg=--pcie-frac=0 --set-arg=--expert-cache=64 --env STRATA_PREFILL_CPU_SHARE=0
 ```
 
-Keep `--spec`: a native pack needs it, also without drafts.
+`--drop-arg=--draft` switches DFlash2 off; its other options then do nothing. With the draft layer, drop `--mtp`. Keep
+`--spec`: a native pack needs it, also without drafts.
 
 `vaga/quality_check.py --a <config A> --b <config B, the reference> --label <name>` does this check on 8 chat
 prompts: it starts the two engines one after the other, finds the first different token of each answer, and tests
@@ -145,7 +161,7 @@ The gate compares greedy answers, so it stops at the first different token. For 
 output, also use the yardstick. It compares the next-token probabilities at 5,000 positions of fixed texts:
 
 ```bat
-.venv\Scripts\python.exe vaga\yardstick.py run --config <run config> --out <ref.tsv> --drop-arg=--mtp --set-arg=--resident-budget-gib=14 --env STRATA_RESIDENT_PIN=0
+.venv\Scripts\python.exe vaga\yardstick.py run --config <run config> --out <ref.tsv> --drop-arg=--draft --set-arg=--resident-budget-gib=14 --env STRATA_RESIDENT_PIN=0
 .venv\Scripts\python.exe vaga\yardstick.py run --config <run config> --out <run.tsv> <the same options> --set-arg=--kv=int8
 .venv\Scripts\python.exe vaga\yardstick.py compare <ref.tsv> <run.tsv> --segments
 ```

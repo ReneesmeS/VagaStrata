@@ -6,6 +6,141 @@ Each version names its upstream base and the upstream commits that it ports (dec
 
 ## [Unreleased]
 
+## [2026.12.8] - 2026-12-22
+
+Upstream base: v0.2.27 (117c554a8) with the nine ports of 2026.12.4. New ports: the DFlash2 drafter (`61c21fece`), five
+parts of the CPU pool of v0.2.37 (`642d27b6a`), the zero-copy reads of #8076, the AVX2 scales of #8693, and two fixes of
+the server's output parser (`a16119dac`, `6a134bcc2`). With 20.5 GiB of free RAM at the start and 256K context, the
+server writes 80.3 and reads 2,165 tok/s; the build of 2026-12-21 wrote 64.9 and read 833 tok/s on the same words
+(EXP-0030). The engine needs fewer reads from the SSD, and on Windows it gives RAM back when other programs need it.
+
+### Added
+
+- The DFlash2 drafter for Qwen4 (`--draft dflash2`): a port of upstream `61c21fece` by ferstar, with work of Noir-Lime
+  and li-yifei (#7797, #7810, #7949). It proposes a block of tokens in one pass, from the states of the main model. Its
+  file is a separate download of 0.79 GB; `terminal/tools/dflash2_pack.py` makes a pack of 0.22 GB from it. It does not
+  change the quality: a draft counts only if it is the token that the main model picks, and the main model's
+  probabilities differ no more than between two starts of one setup (EXP-0030). Without `--draft dflash2`, the engine
+  runs as before. Two tests come with it: `dflash2_attention_mode_test` (CPU) and `dflash2_q4lite_test` (GPU).
+- `vaga/test_cpu.cmd`: builds and runs the CPU tests of the engine (197 tests, about 3 minutes, no GPU and no download;
+  decision D-023). They compare the CPU kernels with ggml bit for bit. `engine/third_party/strata-ggml` stays as their
+  reference; the engine program does not contain it. On 2026-12-22, 187 tests passed, 10 were skipped and none failed.
+- A CPU test of the rules of the RAM copy (`ram_copy_rules_test`), and GPU tests of its moves and its pieces (in
+  `file_expert_source_test`).
+- `vaga/bench_warm.py --mixed`: each request has a text of another kind (prose, C++, docs, Python, JSON, CUDA). One text
+  again and again hides the work of the caches. `--free-start-gib <N>`: the script holds RAM, so that a session starts
+  with N GiB of free RAM.
+- `vaga/bench.py` and `vaga/bench_warm.py` look for other programs: a run waits until the CPU and the GPU are free, and
+  the record has the CPU use and the RAM growth of other programs. A run beside other work gets the status `disturbed`;
+  the script repeats it, and the comparison leaves it out (docs/BENCHMARK.md, AGENTS.md rule 8).
+- Eleven experiments in `research/`: options without a loss of quality (EXP-0022), the file pages of a prompt
+  (EXP-0023), the look-ahead and the read-ahead of the decode (EXP-0024, EXP-0025), a more precise draft layer
+  (EXP-0026: no gain), three changes with the same output bits (EXP-0027), the RAM copy that follows the use (EXP-0028),
+  the dense matrices in blocks (EXP-0029), the speed and the quality of DFlash2 (EXP-0030), upstream 0.2.37 against our
+  engine (EXP-0031: the same speed within the noise), and the RAM copy that gives RAM back (EXP-0032).
+- The reviews of upstream v0.2.30 to v0.2.37 and of other engines (`research/upstream.md`), and three scans of papers
+  (`research/papers.md`).
+
+### Changed
+
+- The run config of docs/RUN.md uses the DFlash2 drafter (decision D-026) and the asynchronous adaptive tier
+  (`--adapt-async 1 --adapt-swaps 96`, decision D-022). This tier swaps experts into the expert cache between the verify
+  windows: write +7.0 to +7.5% on the warm server at 256K, the same read speed (EXP-0022). The speed table of the README
+  is measured with this run config (EXP-0032).
+- The engine on Windows with `--resident-experts`: the size of the RAM copy follows the free RAM. When other programs
+  leave less than 3.5 GiB free, the engine gives pieces of 1 GiB back at once, also while the server waits for a
+  request. When 6 GiB or more are free, it takes a piece again. The start leaves 5 GiB free (before: 4.25 GiB). With 17
+  GiB locked, Windows writes other programs' memory to the page file below about 3 GiB of free RAM; with this change it
+  wrote nothing while another program took 5 to 6 GiB. It needs `--adapt-async 1` and `STRATA_FILE_RELEASE=1`
+  (EXP-0032).
+- The engine with `--resident-experts`: the RAM copy follows the use. Before a prompt borrows expert slots, their
+  experts move from the card to the RAM copy, to the places of the least used ones. While an answer is written, one
+  background thread reads the most used experts that only the model file has into places of the least used ones. Before,
+  the start filled the RAM copy by the expert profile, and only an exchange with the expert cache changed it. The output
+  can change, as it does with another amount of free RAM: other experts run on the GPU (decision D-014, EXP-0028).
+  One-shot runs read 47% faster. On the warm server with 20.5 GiB of free RAM at the start, a verify window reads about
+  16 instead of 68 experts from the model file. This replaces the older opt-in policy with its seven switches
+  (`STRATA_RAM_ADAPT`, `STRATA_RAM_ADAPT2`, `STRATA_RAM_ADAPT_CACHED_W`, `_PER_LAYER`, `_PROMPT_W`, `_QUEUE` and
+  `_SKIP_TOP`).
+- The engine places the dense matrices in blocks of 32 MiB of VRAM. Before, each matrix had an allocation of its own,
+  and the driver rounds each allocation up to 2 MiB: 550 MiB were lost, now 34 MiB. The expert cache at 256K holds 1,933
+  instead of 1,608 experts. The idea is that of upstream #9395 (Zachary Blasczyk); the code is our own and 38 lines
+  shorter than before (EXP-0029).
+- DFlash2 takes about 200 MiB less VRAM than upstream's version, so the expert cache holds about 120 more experts: the
+  selector's two tables stay in page-locked RAM (a draft reads 17 KB of them), all key and value rings are one
+  allocation, and the states of a prompt lie in the VRAM that the prompt borrows from the expert cache (EXP-0030).
+- The CPU expert pool: five parts of upstream v0.2.37 (`642d27b6a`, Niko1221 and contributors) with the same output
+  bits. The hidden rows of an expert are quantized by the thread that ends its last gate/up task; the tasks begin on a
+  multiple of 4 rows; the 4-row loops request their weights ahead; the activation quantizer and the shared IQ rows for
+  two tokens have shorter dependency chains. The pool needs 9% less time and a window 3% (EXP-0031).
+- The engine on Windows, with the GGUF in place: the CPU pool reads the experts outside the RAM copy directly from the
+  mapped model file (`STRATA_COLD_OVERLAP` 4, as on Linux). One `PrefetchVirtualMemory` call asks for the pages of a
+  layer's experts. Before, the host copied each of them into a stage buffer before the pool call. This is a port of
+  upstream #8076 (chant170214). The output does not change. Together with the next two changes and about 20 GiB of free
+  RAM at the start, one-shot runs write 11% faster (five pairs, 95% range +1.3 to +21.5%). On the warm server, +2.9% is
+  within the noise (EXP-0027). `STRATA_COLD_OVERLAP=0` gives the copy path again.
+- The AVX2 dots of Q4_K, Q5_K and IQ4_XS broadcast their scales from a register: the `dot_avx2.cpp` part of upstream
+  #8693 (arnavprabhu). The same bits; the gate and up rows of the CPU pool are 4% faster (EXP-0027).
+- The row prefetch of the CPU pool is 4096 bytes by default on x86 CPUs with AVX2 and without AVX-512 (decisions D-021
+  and D-024). Before, `STRATA_ROW_PF` unset meant 0.
+- The engine on Windows, with `--resident-experts` and the GGUF in place: the decode reads ahead. The router look-ahead
+  queues its predicted experts, and 8 I/O threads read them into the stage buffers, so that the layer finds them staged.
+  Before, the look-ahead only warmed pages and waited for each request. The output does not change. With 20.5 GiB of
+  free RAM at the start: write +9.0% (95% range +5.8 to +12.2%); with about 23 GiB: within the noise (EXP-0025).
+  `STRATA_IO_PREFETCH=0` turns it off. The look-ahead and the I/O threads run on the E-cores without power throttling.
+- The engine gives back the pages of the model file that the CPU pool read directly (with `STRATA_FILE_RELEASE=1`, as in
+  the run config of docs/RUN.md). They stayed in the working set, where Windows does not count them as free RAM
+  (EXP-0028).
+- The server starts a Qwen4 run config that names the DFlash2 drafter and its file (`--draft dflash2 --draft-model
+  <file>`) as it is written. Before, it took the drafter out of the run config, because it looked only for a downloaded
+  drafter of upstream's installer.
+- `tools/check` runs only the steps that this tree has, and shows how much the drives wrote during each step. The
+  settings register (`terminal/data/settings-register.json`) is made again from the engine code: 963 entries instead of
+  1,792.
+- docs/BENCHMARK.md: `--drop-arg=--draft` switches the drafter off. docs/LIMITATIONS.md and docs/ROADMAP.md: the state
+  of 2026-12-22.
+
+### Removed
+
+- Python tools and scripts that nothing imports, runs or names, with their tests (165 files, 21,412 lines). They are the
+  hand-run tests of batch slots, the conversation cache, conversation parking, split serving and the packaged Monitor;
+  the scripts for parallel serving (`terminal/tools/par`); the trellis formats (`terminal/tools/trellis`,
+  `terminal/ref/tqp`); `tools/squant`; the Qwen3.6 scripts of `terminal/tools/qwen35` (its test pictures stay); checks
+  of sm_60 GPUs; and packers for other files. A tool stays if our code or documents use it, if it makes a file that we
+  compile or import, or if it serves the tests of our kernels, new models, the expert profile or the cache policy.
+- The split engine (`engine/src/split`, an opt-in program for 2 to 4 cards on Linux that the build never compiled) and
+  its third-party code (`engine/third_party/sfnx`): 93 files, 27,720 lines, with their CMake option, a CPU test block
+  and the tests that read these sources. The build compiles the same objects.
+- Code that the build does not compile and that nothing includes, imports or runs (94 files, 34,252 lines): the
+  multi-GPU layer (`engine/src/mgpu`, not linked into the program); the MPI tensor-parallel project (`engine/src/tp`);
+  the MLA attention kernels, a HIP verify kernel, the Loop adapter stub and the Hy4 n-gram reader; the reader of
+  upstream's `.strata` files with its zstd decoder (`engine/third_party/zstd-dec`); and `terminal/integrations`. The
+  build compiles the same objects.
+
+### Fixed
+
+- The engine, with `--resident-experts`: a prompt kept the pages that it copied from the mapped model file in its
+  working set until it ended (4 to 6 GB). With 20.5 GiB of free RAM at the start, free RAM fell below 1.5 GiB. Each copy
+  out of the model file is now a `ReadFile` call, and no page of the mapped file enters the working set for it
+  (EXP-0023, EXP-0028).
+- The engine, with `--resident-experts` on Windows: the router look-ahead (`RouterLookahead`) never started, because the
+  engine decided it while the startup's unbuffered handles were open (`FileExpertSource::warms()` was false). Now it
+  starts. The output does not change. With 20.5 GiB of free RAM at the start: write +9.4% (95% range −3.9 to +21.1%,
+  EXP-0024).
+- The server's output parser: ports of upstream `a16119dac` and `6a134bcc2` (#10174). A code fence right after
+  `</think>` ends the thinking. A tool call that the model writes right behind prose at the end of its reasoning is a
+  tool call; before, the answer came back empty. A call right after a closed quote and `</think>` is a tool call too
+  (#10195). Two rules are stricter than upstream's, because upstream's rules run a call that the text only quotes: the
+  quote before `</think>` must be a closing one, and a call behind prose counts only when no answer follows.
+  `terminal/serve/test_parser_quoted_calls.py` holds them. The fix for calls without `</parameter>` closers
+  (`18c528b4f`, #10203) is not ported: it is for Hy4-Flash, and it runs calls that a file quotes.
+- The Python tests on Windows wrote about 70 GB to the SSD in each full run. Four test files made files with the length
+  of a model through `truncate()`, and Python on Windows writes every zero then: 48.5 GB in `test_progress_words.py`,
+  20.6 GB in `test_strata_mcp.py`, and 1 GB each in `test_setup_ownfiles.py` and `test_net_plan_truth.py`. They now use
+  sparse files (`terminal/tests/sparse.py`) and write 0.02 GB.
+- The GPU tests of the dense matrices (`native_dense_price_test`, `native_dense_ple_key_test` and
+  `native_dense_hc_default_test`) run again on the `q4_lite` build: their test file had the 48 layers of another model.
+
 ## [2026.12.7] - 2026-12-13
 
 Upstream base: v0.2.27 (117c554a8) with the nine ports of 2026.12.4; the engine code is that of 2026.12.6. The run
