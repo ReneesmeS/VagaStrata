@@ -10,8 +10,6 @@ from pathlib import Path
 
 from serve.frontend import ChatTemplate
 from serve.server import ByteTokenizer, MockEngine, Service, serve
-from strata_cli.client import Endpoint
-from strata_cli.render import render_view
 
 
 class DrainTests(unittest.TestCase):
@@ -34,9 +32,8 @@ class DrainTests(unittest.TestCase):
         with captured.exception as response:
             self.assertEqual(response.status, 503)
             self.assertEqual(json.loads(response.read())["error"]["code"], "server_draining")
-        snapshot = Endpoint(self.url).snapshot()
-        self.assertEqual(snapshot["instance"]["state"], "draining")
-        self.assertIn("DRAINING", render_view(snapshot, "overview", 80, 24))
+        with urllib.request.urlopen(self.url + "/v1/telemetry", timeout=3) as response:
+            self.assertEqual(json.loads(response.read())["instance"]["state"], "draining")
         self.assertEqual(self.svc.admission_rejected, 0)
 
     def test_drain_waits_for_reserved_call_then_releases(self):

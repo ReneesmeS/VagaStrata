@@ -15,7 +15,6 @@ import threading
 import unicodedata
 from pathlib import Path
 from typing import Iterator, Protocol
-from strata_control import engine_component
 from strata_control import reader_room
 from strata_control import gpu_roles
 
@@ -188,10 +187,9 @@ _echoing: set[str] = set()      # the logs echo_requests already follows (restar
 DRAFT_HEAD_FAIL = "the draft head does not fit"
 
 
-DRAFT_HEAD_HINT = ("a smaller draft vocabulary needs less VRAM: --draft-vocab cyrillic (English, code and the Cyrillic "
-                   "script) or --draft-vocab en (English and code, ~215 MiB less than the default). Start once with "
-                   "it - START-HERE.bat --draft-vocab en (Windows) or ./setup.sh --draft-vocab en - and the model "
-                   "keeps it; or a smaller --context in setup.")
+DRAFT_HEAD_HINT = ("a smaller draft vocabulary needs less VRAM: \"--mtp-draft-vocab\", \"<file>\" in the args of the run config. "
+                   "terminal/data/draft_vocab_en.bin has English and code, draft_vocab_cyrillic.bin has the Cyrillic script too. "
+                   "Or take a smaller \"--max-context\".")
 
 
 COMMIT_FAIL_HINT = ("Windows could promise only {left:.1f} GiB more memory (RAM + page file) while this start plans {planned:.1f} GiB "
@@ -403,16 +401,8 @@ def conversation_cache_view(info: dict, hist: list, totals: dict, parked: dict) 
     """#596: the Monitor's Conversation cache card: the parked conversations (the engine's opt-in
     --conversation-cache-mib: budget, slots, what its log says) and how much of the prompts the cache gave back."""
     mib = info.get("conversation_cache_mib")
-    if not (isinstance(mib, int) and mib > 0):
-        # strata-inkling's own budget (--slot-cache-mib, INFO slot_cache_mib; 0 when the load cannot park): the same card
-        try:
-            slot_mib = int(info.get("slot_cache_mib") or 0)
-        except (TypeError, ValueError):
-            slot_mib = 0
-        if slot_mib > 0:
-            mib = slot_mib
     last = hist[-1] if hist else None
-    return {"enabled": (isinstance(mib, int) and mib > 0) or bool(parked.get("disk_on")), "budget_mib": mib if isinstance(mib, int) else None,
+    return {"enabled": isinstance(mib, int) and mib > 0, "budget_mib": mib if isinstance(mib, int) else None,
             "slots": info.get("conversation_cache_slots"), **parked,
             "requests": len(hist), "requests_reused": sum(1 for r in hist if (r.get("reused") or 0) > 0),
             "reused_tokens": totals.get("reused", 0), "prompt_tokens": totals.get("prompt_tokens", 0),
@@ -652,8 +642,8 @@ def vision_start_error(line: str, log=None, code: int | None = None, waited: flo
         evidence = next((x for x in reversed(lines) if any(sign in x.lower() for sign in _VISION_ARCH_SIGNS)), text)
         return ("the vision encoder did not start: it has no code for this graphics card (a kernel-image error: the "
                 "picture reader in this engine package was built for other card generations than yours). Update the "
-                "engine, or read pictures on the CPU (Models, Read pictures, Image encoder device: CPU; or run setup "
-                "again with --vision cpu). From the encoder: " + evidence[:300])
+                "engine, or read pictures on the CPU (\"gpu\": false in the \"vision\" section of the run config). "
+                "From the encoder: " + evidence[:300])
     if text:
         msg = "the vision encoder did not start: " + text
     elif waited is not None:
@@ -723,7 +713,7 @@ def card_roles_lines(cfg: dict) -> list[str]:
             out.append("[strata] every graphics card is Off: " + gpu_roles.CPU_ONLY_LINE)
             return out
         raise SystemExit("[strata] every graphics card is set to Off, and this engine cannot start without one. Turn a card on "
-                         "(Main or Helper) in the app or with strata launch --gpu-roles.")
+                         "(Main or Helper): \"gpu_roles\" in the run config.")
     word = {"main": "Main", "helper": "Helper", "off": "Off"}
     out.append("[strata] card roles: " + ", ".join(f"{word[r]} GPU {i}" for r in ("main", "helper", "off")
                                                     for i in sorted(roles) if roles[i] == r) + " (numbers as nvidia-smi gives them)")
@@ -794,20 +784,6 @@ def layer_split_of(cfg: dict) -> bool:
     return len(gpu_list(cfg)) > 1 and "--peer-device" not in cfg["args"]
 
 
-def own_path_context_warning(cfg: dict, args: list, vram_mib: float | None) -> str | None:
-    """The sentence for a Qwen3.6 start whose --max-context does not fit its one card (strata_control/own_path_fit.py, the rule setup's menu
-    uses); None for any other model, a context that fits, or a card that is not known.  Nothing about the start changes."""
-    try:
-        from strata_control import custom_models, own_path_fit
-        fit = custom_models.own_path_inputs(cfg) or own_path_fit.from_model_name(cfg.get("model_name"))      # a custom build: the closest published size's rule
-        if not fit or not vram_mib or "--max-context" not in args:
-            return None
-        ctx = int(args[args.index("--max-context") + 1])
-        return own_path_fit.warning(fit, float(vram_mib) / 1024, ctx, own_path_fit.MENU)
-    except Exception:                                        # noqa: BLE001 - an estimate that fails says nothing; the engine still says what does not fit
-        return None
-
-
 PARALLEL_MAX = 8      # without a layer split the engine's batch window holds at most 8 rows (kVerifyNarrowT); --batch-mtp waves more through it
 
 
@@ -821,7 +797,7 @@ def parallel_flag_conflicts(cfg: dict) -> bool:
     return ("--batch" in args or "--slots" in args) and not cfg.get("split_engine_note")
 
 
-def parallel_args(cfg: dict, args: list[str]) -> list[str]:
+def parallel_args(cfg: dict, args: list[str], *, announce: bool = True) -> list[str]:
     """#465 (opt-in): "parallel": N in the config - up to N requests decode together in the engine's batch slots
     (--batch N); more wait their turn.  1 or absent: one request at a time, as before.  A value the engine cannot use
     is said and passed on: the engine warns and adjusts (recommend, never force)."""
@@ -831,28 +807,20 @@ def parallel_args(cfg: dict, args: list[str]) -> list[str]:
         if isinstance(n, int) and not isinstance(n, bool) and n >= 1:
             args[args.index("--batch") + 1] = str(min(n, SPLIT_MAX_LANES))
         return []
-    if cfg.get("arch") in ("inkling2_loop", "inkling2", "inkling2_loop_text"):
-        # Inkling-2-Mini supports native 1..64 continuous batching (`--parallel 1|4|8|32|64`)!
-        if "--parallel" in args or "--batch" in args or "--slots" in args:
-            return []
-        n = cfg.get("parallel")
-        if isinstance(n, bool) or not isinstance(n, int) or n <= 1:
-            return []
-        return ["--parallel", str(min(n, 64))]
     if "--batch" in args or "--slots" in args:
         return []
     n = cfg.get("parallel")
     if n is None or n is False:
         return []
     if isinstance(n, bool) or not isinstance(n, int):
-        print(f'[strata] "parallel" must be a whole number of requests (2..{PARALLEL_MAX}), not {n!r}: ignored',
-              flush=True)
+        if announce:
+            print(f'[strata] "parallel" must be a whole number of requests (2..{PARALLEL_MAX}), not {n!r}: ignored', flush=True)
         return []
     if n <= 1:
         return []
     # (on a layer split the pipelined groups each hold up to 8 slots - 16 in a HIP engine with wide windows - so more than 8 is
     # not a limit there: the engine says how many slots it runs, INFO batch_slots)
-    if (n > PARALLEL_MAX and "--batch-mtp" not in args and os.environ.get("STRATA_BATCH_MTP", "0") in ("", "0")
+    if (announce and n > PARALLEL_MAX and "--batch-mtp" not in args and os.environ.get("STRATA_BATCH_MTP", "0") in ("", "0")
             and not layer_split_of(cfg)):
         print(f'[strata] "parallel": {n} - the engine runs at most {PARALLEL_MAX} requests together; it will use '
               f"{PARALLEL_MAX}", flush=True)
@@ -862,7 +830,7 @@ def parallel_args(cfg: dict, args: list[str]) -> list[str]:
 _POOL_CORES_OK = re.compile(r"^[0-9]+(-[0-9]+(:[0-9]+)?)?(,[0-9]+(-[0-9]+(:[0-9]+)?)?)*$")
 
 
-def pool_cores_args(cfg: dict, args: list[str]) -> list[str]:
+def pool_cores_args(cfg: dict, args: list[str], *, announce: bool = True) -> list[str]:
     """Experimental, off by default: "pool_cores": "0,2,4,6" (or "2-14:2", or a list of numbers) in the config pins the CPU
     expert workers to exactly those logical processors (--pool-cores; docs/DETAILS.md, "Which logical processors the CPU
     workers use").  The engine warns about two entries on one core or the host's own and leaves out processors the process may
@@ -879,8 +847,9 @@ def pool_cores_args(cfg: dict, args: list[str]) -> list[str]:
     else:
         text = ""
     if not _POOL_CORES_OK.match(text):
-        print(f'[strata] "pool_cores" must be logical processor numbers like "0,2,4,6" or "2-14:2", not {value!r}: ignored '
-              "(the CPU workers keep their default placement)", flush=True)
+        if announce:
+            print(f'[strata] "pool_cores" must be logical processor numbers like "0,2,4,6" or "2-14:2", not {value!r}: ignored '
+                  "(the CPU workers keep their default placement)", flush=True)
         return []
     return ["--pool-cores", text]
 
@@ -954,14 +923,17 @@ def engine_has_text(exe: str, needle: bytes) -> bool | None:
 
 
 def draft_costs_dir() -> Path:
-    """Where the learned draft cost tables live: beside the saved tunings (strata_control/presets.py), in the user's Strata settings folder
-    (%APPDATA%\\Strata\\draft-costs, ~/.config/strata/draft-costs), which the Windows uninstaller's "remove my data" deletes with them.
+    """Where the learned draft cost tables live: the user's settings folder (%APPDATA%\\Strata\\draft-costs, ~/.config/strata/draft-costs).
     STRATA_DRAFT_COSTS_DIR: another folder (tests and test jobs, which never write into a real settings folder)."""
     explicit = os.environ.get("STRATA_DRAFT_COSTS_DIR")
     if explicit:
         return Path(explicit).expanduser()
-    from strata_control import profiles
-    return profiles.profile_dir().parent / "draft-costs"
+    if os.environ.get("STRATA_PROFILE_DIR"):                 # the profiles folder of upstream's launcher, when it was moved: the tables lie beside it
+        return Path(os.environ["STRATA_PROFILE_DIR"]).expanduser().parent / "draft-costs"
+    if os.name == "nt":
+        base = os.environ.get("APPDATA")
+        return (Path(base) if base else Path.home() / "AppData" / "Roaming") / "Strata" / "draft-costs"
+    return Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "strata" / "draft-costs"
 
 
 def gpu_speed_scores(indices: list[int]) -> dict[int, float] | None:
@@ -1022,7 +994,7 @@ def igpu_cards(indices: list[int], archs: dict[int, str] | None) -> set[int]:
 
 
 #: AMD chips that share the system memory (an iGPU): never preferred over a card that has memory of its own.
-HIP_IGPU_ARCHS = engine_component.HIP_IGPU_ARCHS      # one list, also what the package choice counts (#6650)
+HIP_IGPU_ARCHS = ("gfx1035", "gfx1036", "gfx1037", "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx90c")
 
 
 def parse_hip_devices(text: str) -> list[dict]:
@@ -1051,9 +1023,7 @@ def hip_no_card_message(devices: list[dict]) -> str:
     """The plain line when the engine has code for none of the computer's cards."""
     cards = ", ".join(f"{d['name'] or 'graphics card'} ({d['arch'] or 'unknown'}{', integrated' if d['integrated'] else ''})" for d in devices)
     built = next((m.group(1) for d in devices for m in [re.search(r"compiled for \(([^)]*)\)", d["cannot_run"] or "")] if m), "")
-    text = f"[strata] none of this computer's graphics cards has code in this Strata engine{f' (it is built for {built})' if built else ''}. Cards found: {cards}."
-    note = engine_component.no_package_note([d["arch"] for d in devices])
-    return text + (f" {note}" if note else "")
+    return f"[strata] none of this computer's graphics cards has code in this Strata engine{f' (it is built for {built})' if built else ''}. Cards found: {cards}."
 
 
 def pick_hip_devices(devices: list[dict]) -> tuple[list[int] | None, str | None]:
@@ -1151,7 +1121,7 @@ def engine_arch_note(cfg: dict, cards: dict[int, int] | None = None, built: dict
             return None
         if built is None:
             exe = cfg.get("exe")
-            if not isinstance(exe, str) or engine_component.is_reference(exe):
+            if not isinstance(exe, str):
                 return None
             built = json.loads((Path(exe).parent / "BUILD.json").read_text(encoding="utf-8-sig"))
         archs = build_arch_numbers(built.get("archs"))
@@ -1167,7 +1137,7 @@ def engine_arch_note(cfg: dict, cards: dict[int, int] | None = None, built: dict
             return None
         names = ", ".join(f"sm_{m}" for m in miss)
         return (f"[strata] this engine was built for {', '.join(f'sm_{a}' for a in archs)}, but a graphics card in use is {names}: long prompts "
-                "can stop with \"unspecified launch failure\". Update the engine (./setup.sh --update, or `strata update`) so it is built for every card in this PC.")
+                "can stop with \"unspecified launch failure\". Build the engine for every card in this PC (docs/BUILD.md).")
     except Exception:
         return None
 

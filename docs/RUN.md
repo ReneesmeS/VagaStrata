@@ -67,6 +67,7 @@ The server reads a JSON run config. This example is for 8 GB of VRAM, 32 GB of R
            "--max-context", "262144", "--kv", "int8", "--kv-resident", "20480",
            "--draft", "dflash2", "--draft-model", "<pack>\\dflash2-q4.pack", "--draft-fallback", "none",
            "--draft-tap", "block-input", "--spec", "8", "--draft-cap", "8", "--draft-conf", "0.7",
+           "--lookup-max-t", "12", "--vram-physical",
            "--adapt-async", "1", "--adapt-swaps", "96", "--resident-experts", "--pool-affinity", "p-cores",
            "--vram-reserve-mib", "300", "--conversation-cache-mib", "0"],
   "env": {"STRATA_DF2_HEAD": "native", "STRATA_FILE_RELEASE": "1", "STRATA_ROW_PF": "4096"},
@@ -93,11 +94,13 @@ Why these options:
 | `STRATA_FILE_RELEASE=1` | The CPU pool reads the experts outside the RAM copy from the mapped model file. This switch moves those pages out of the engine's working set while an answer is written. Without it, free RAM can fall below 1.5 GiB, and the RAM copy does not give RAM back. |
 | `--draft dflash2`, `--draft-tap block-input` | The DFlash2 drafter proposes a block of tokens, and the main model checks them. It does not change the quality ([EXP-0030](../research/EXP-0030-dflash2.md), decision D-026). The tap option fits this drafter's training. |
 | `--draft-conf 0.7` | The lowest product of the drafter's probabilities for a token to go into a verify window. Each token in a window costs about 4 ms here, so a high value is better than upstream's 0.35. |
+| `--vram-physical` | The expert cache uses the VRAM that the card has free, not only the part that Windows gives to one program: 2,472 instead of 2,001 experts. Write +5.4%, read +4.5%; with 18 GiB of free RAM at the start +10% and +16% ([EXP-0034](../research/EXP-0034-engine-round-0.2.44.md), decision D-030). Leave it out when the graphics card drives a display, or when a game or another program with a large need of VRAM runs beside the engine. |
+| `--lookup-max-t 12` | Text that the model copies, for example an edited file, goes through windows of up to 12 tokens. Edits of files are about 5% faster (EXP-0034). |
 | `STRATA_DF2_HEAD=native` | The drafter uses the output head of the model, not a small copy with a part of the vocabulary. |
 | `STRATA_MTP_KEEP=1` (with the draft layer) | At 256K, the engine can remove the draft layer to free VRAM (with the whole KV cache in VRAM, it does). This switch keeps it. |
 
 For 128K context, set `--max-context` to `131072`. The KV cache in RAM is then half as large. The RAM copy held 14.3
-instead of 13.1 GiB of experts, and the VRAM 2,123 instead of 2,003 experts (2026-12-22). [V]
+instead of 13.1 GiB of experts, and the VRAM 2,123 instead of 2,003 experts (2026-12-22, without `--vram-physical`). [V]
 
 ## 5. Start the server
 
@@ -124,9 +127,14 @@ Invoke-RestMethod "http://127.0.0.1:8080/v1/chat/completions" -Method Post -Cont
 
 The server also accepts the OpenAI words: `minimal` is `off`, `medium` is `high`, and `max` is `xhigh`.
 
+To set the level for requests that do not name one, add the key `reasoning_effort` to the run config, for example
+`"reasoning_effort": "xhigh"`. The values are `none`, `low`, `medium`, `high` and `xhigh`. The chat page always sends
+its own level, and its highest one is `high`.
+
 ## 7. Pictures (optional)
 
-The server reads pictures with `strata-vision` and the model's `mmproj` file ([EXP-0014](../research/EXP-0014-pictures.md)).
+The server reads pictures with `vagastrata-vision.exe` and the model's `mmproj` file
+([EXP-0014](../research/EXP-0014-pictures.md)).
 
 1. Build the reader: `vaga\build_vision.cmd`. The program is `build\vaga-vision\bin\vagastrata-vision.exe`.
 2. Put `mmproj-F16.gguf` of the model's repository in the model folder. Record it in `research/models.md`.

@@ -1,7 +1,7 @@
 # EXP-0014: Pictures (vision) on this laptop
 
 - **Date:** 2026-12-05
-- **Status:** first test done; the run config waits for the port of the server's reader commit of v0.2.28 (D-018)
+- **Status:** done; the settings are in [RUN.md](../docs/RUN.md) since [EXP-0018](EXP-0018-pictures-run-config.md)
 - **Question:** Can the server read pictures, and what does it cost in time, RAM and VRAM?
 - **Result:** Yes. The picture reader `strata-vision` (Strata's own Qwen vision tower) with the model's `mmproj` file
   read a test picture correctly through the 256K run config. On the CPU it needs about 2 s per picture and about

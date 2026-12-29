@@ -8,10 +8,7 @@ from unittest import mock
 from strata_control import atomic, private_files
 
 ROOT = Path(__file__).resolve().parents[2]
-SITES = ["strata_control/calibration.py", "strata_control/components.py", "strata_control/presets.py",
-         "strata_control/preset_marks.py", "strata_control/procs.py", "strata_control/profiles.py",
-         "strata_control/tune_apply.py", "strata_control/updater.py", "strata_cli/bench.py", "strata_cli/connections.py",
-         "strata_cli/launch/runner.py", "strata_cli/launch/store.py", "strata_cli/tune_commands.py", "serve/runconfig.py"]
+SITES = ["strata_control/procs.py", "serve/runconfig.py"]
 
 
 class Sites(unittest.TestCase):
@@ -19,8 +16,6 @@ class Sites(unittest.TestCase):
         for rel in SITES:
             text = (ROOT / rel).read_text(encoding="utf-8")
             bare = [l for l in text.splitlines() if re.search(r"(?<![_\w.])os\.replace\(", l) or re.search(r"[^_]os\.replace\(", l)]
-            # updater._move_dir keeps its own longer retry loop
-            bare = [l for l in bare if not (rel.endswith("updater.py") and "source, destination" in l)]
             self.assertEqual(bare, [], rel)
             self.assertIn("_atomic_mod.replace(", text, rel)
 

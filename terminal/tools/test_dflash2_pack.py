@@ -173,5 +173,53 @@ class PackWithoutTorch(unittest.TestCase):
         self.assertEqual(a.read_bytes(), b.read_bytes(), "byte for byte the same file")
 
 
+class PackOfTheDocs(unittest.TestCase):
+    """docs/RUN.md: --q4_0 --q4_0-selector. The tensors of the network and the selector's two codebooks are Q4_0."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        write_safetensors(self.dir / "model.safetensors", tensors())
+        (self.dir / "config.json").write_text(json.dumps(CFG))
+
+    def pack(self, name, *options):
+        out = self.dir / name
+        done = subprocess.run([sys.executable, str(HERE / "dflash2_pack.py"), str(self.dir / "model.safetensors"), str(self.dir / "config.json"), str(out), *options],
+                              capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return out
+
+    def table(self, path):
+        blob = path.read_bytes()
+        end = 12 + int.from_bytes(blob[8:12], "little")
+        rows = [line.split() for line in blob[12:end].decode().split("\n") if line.startswith("t ")]
+        return {w[1]: (w[2], blob[end + int(w[5]): end + int(w[5]) + int(w[6])]) for w in rows}
+
+    def test_only_the_codebooks_differ_from_a_pack_with_a_bf16_selector(self):
+        plain, docs = self.table(self.pack("plain.pack", "--q4_0")), self.table(self.pack("docs.pack", "--q4_0", "--q4_0-selector"))
+        books = {"candidate_selector.predecessor_codebook", "candidate_selector.successor_codebook"}
+        self.assertEqual(set(plain), set(docs))
+        self.assertEqual({n for n in docs if plain[n] != docs[n]}, books)
+        for n in books:
+            self.assertEqual((plain[n][0], docs[n][0]), ("bf16", "q4_0"))
+            self.assertEqual(len(docs[n][1]), VOCAB * (RANK // 32) * 18)
+            want = np.frombuffer(plain[n][1], np.uint16).astype(np.uint32) << 16
+            blocks = np.frombuffer(docs[n][1], np.uint8).reshape(-1, 18)
+            scale = blocks[:, :2].copy().view(np.float16).astype(np.float32)
+            codes = np.concatenate([blocks[:, 2:] & 15, blocks[:, 2:] >> 4], axis=1).astype(np.float32)
+            error = np.abs((codes - 8) * scale - want.view(np.float32).reshape(-1, 32))
+            self.assertTrue((error <= np.abs(scale) * 1.01).all(), n)
+
+    def test_a_finished_pack_can_be_converted_to_the_same_bytes(self):
+        plain, docs = self.pack("plain.pack", "--q4_0"), self.pack("docs.pack", "--q4_0", "--q4_0-selector")
+        for rows in (7, 16384):                                 # the codebooks go through in pieces
+            size = new.convert_selector_q4(str(plain), str(self.dir / "converted.pack"), say=lambda *_: None, rows_per_step=rows)
+            self.assertEqual((self.dir / "converted.pack").read_bytes(), docs.read_bytes())
+            self.assertEqual(size, docs.stat().st_size)
+        with self.assertRaisesRegex(ValueError, "already q4_0"):
+            new.convert_selector_q4(str(docs), str(self.dir / "again.pack"), say=lambda *_: None)
+
+
 if __name__ == "__main__":
     unittest.main()

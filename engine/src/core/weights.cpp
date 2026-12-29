@@ -242,7 +242,7 @@ bool WeightTable::load(const std::string& pack_dir, void* arena_base, uint64_t a
                        const std::set<std::string>* skip) {
     const std::string path = pack_dir + "/index.txt";
     std::FILE* idx = std::fopen(path.c_str(), "rb");
-    if (!idx) { err = "cannot open " + path + " (run tools/pack_index.py)"; return false; }
+    if (!idx) { err = "cannot open " + path + " (make the pack with terminal/tools/iq_pack.py)"; return false; }
 
     uint64_t pool = 0;
     int align = 0;

@@ -295,8 +295,11 @@ struct PleTable::Impl {
     std::recursive_mutex mu;
     uint32_t rows[PLE_N_HEADS] = {};
     uint8_t raw[PLE_N_HEADS * PLE_ROW_BYTES_MAX] = {};
+    // The read-ahead slots, one token each.  `live`: asked for since the last gather_batch, which may take it.  `busy`: its ticket is not
+    // collected, so the reader may still write into its buffer.  A window waits only for the slots it takes; a draft that it does not
+    // take stays busy until its reads have ended, and its slot is used again after that.
     static constexpr size_t kMaxPrefetch = 16;
-    size_t n_prefetch = 0;
+    bool prefetch_live[kMaxPrefetch] = {}, prefetch_busy[kMaxPrefetch] = {};
     strata::ngram::PleReader::Ticket prefetch_tickets[kMaxPrefetch] = {};
     uint32_t prefetch_keys[kMaxPrefetch][PLE_N_HEADS] = {};
     uint8_t prefetch_raw[kMaxPrefetch][PLE_N_HEADS * PLE_ROW_BYTES_MAX] = {};
@@ -441,7 +444,7 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
                       (unsigned long long) impl_->file->data_start());
         err = buf;
         if (alone && have > need)   // #657: extra bytes after the table: a damaged or wrong file, not a format question
-            err += "; the file is longer than its table - delete it and its .done mark and run setup again";
+            err += "; the file is longer than its table: it is damaged or another file";
         close();
         return false;
     }
@@ -549,19 +552,32 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
 
 void PleTable::wait_prefetches() {
     std::lock_guard<std::recursive_mutex> lk(impl_->mu);
-    if (impl_->n_prefetch == 0) return;
     std::string dummy;
-    for (size_t i = 0; i < impl_->n_prefetch; ++i) (void) impl_->reader.collect(impl_->prefetch_tickets[i], dummy);
-    impl_->n_prefetch = 0;
+    for (size_t i = 0; i < Impl::kMaxPrefetch; ++i) {
+        if (impl_->prefetch_busy[i]) (void) impl_->reader.collect(impl_->prefetch_tickets[i], dummy);
+        impl_->prefetch_busy[i] = impl_->prefetch_live[i] = false;
+    }
 }
 
 void PleTable::prefetch_rows(const uint32_t* rows16) {
     std::lock_guard<std::recursive_mutex> lk(impl_->mu);
     if (impl_->mode == PleIo::Direct && impl_->reader.is_open()) {
-        for (size_t i = 0; i < impl_->n_prefetch; ++i)
-            if (std::memcmp(impl_->prefetch_keys[i], rows16, sizeof(uint32_t) * PLE_N_HEADS) == 0) return;
-        if (impl_->n_prefetch >= Impl::kMaxPrefetch) wait_prefetches();
-        const size_t slot = impl_->n_prefetch++;
+        constexpr size_t none = Impl::kMaxPrefetch;
+        size_t slot = none, left = none;   // a free slot, else the oldest one that no window took
+        for (size_t i = 0; i < Impl::kMaxPrefetch; ++i) {
+            if (!impl_->prefetch_busy[i]) { if (slot == none) slot = i; continue; }
+            if (std::memcmp(impl_->prefetch_keys[i], rows16, sizeof(uint32_t) * PLE_N_HEADS) == 0) { impl_->prefetch_live[i] = true; return; }
+            if (!impl_->prefetch_live[i] && (left == none || impl_->prefetch_tickets[i].id < impl_->prefetch_tickets[left].id)) left = i;
+        }
+        if (slot == none && left != none) {
+            std::string dummy;
+            (void) impl_->reader.collect(impl_->prefetch_tickets[left], dummy);
+            slot = left;
+        } else if (slot == none) {
+            wait_prefetches();
+            slot = 0;
+        }
+        impl_->prefetch_live[slot] = impl_->prefetch_busy[slot] = true;
         std::memcpy(impl_->prefetch_keys[slot], rows16, sizeof(uint32_t) * PLE_N_HEADS);
         impl_->prefetch_tickets[slot] = impl_->reader.issue(impl_->prefetch_keys[slot], PLE_N_HEADS, impl_->prefetch_raw[slot]);
         return;
@@ -693,20 +709,23 @@ bool PleTable::gather_batch(const uint32_t* rows, size_t n_tokens, float* out, s
             bool exact_match = true;
             for (size_t t = 0; t < n_tokens; ++t) {
                 size_t i = 0;
-                while (i < impl_->n_prefetch &&
-                       std::memcmp(impl_->prefetch_keys[i], rows + t * PLE_N_HEADS,
-                                   sizeof(uint32_t) * PLE_N_HEADS) != 0) ++i;
-                if (i == impl_->n_prefetch) { exact_match = false; break; }
+                while (i < Impl::kMaxPrefetch &&
+                       !(impl_->prefetch_live[i] && std::memcmp(impl_->prefetch_keys[i], rows + t * PLE_N_HEADS,
+                                                                sizeof(uint32_t) * PLE_N_HEADS) == 0)) ++i;
+                if (i == Impl::kMaxPrefetch) { exact_match = false; break; }
                 matched[t] = i;   // duplicate requests may share one immutable prefetch slot
             }
             if (exact_match) {
                 bool collect_ok = true;
-                for (size_t i = 0; i < impl_->n_prefetch; ++i) {
+                for (size_t t = 0; t < n_tokens; ++t) {
+                    const size_t i = matched[t];
+                    if (!impl_->prefetch_busy[i]) continue;   // a token that the window holds twice
                     std::string ignored;
                     if (!impl_->reader.collect(impl_->prefetch_tickets[i], collect_ok ? err : ignored))
-                        collect_ok = false;   // retain the first error, but drain every output buffer
+                        collect_ok = false;   // retain the first error, but collect every slot of the window
+                    impl_->prefetch_busy[i] = false;
                 }
-                impl_->n_prefetch = 0;
+                for (bool& live : impl_->prefetch_live) live = false;   // the drafts that this window did not take: nobody waits for them
                 if (!collect_ok) return false;
                 for (size_t t = 0; t < n_tokens; ++t) {
                     for (int h = 0; h < PLE_N_HEADS; ++h) {

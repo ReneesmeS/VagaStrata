@@ -72,7 +72,7 @@ EXP-0015).
 2. Run the comparison. Write the paths with `/`. Set the same RAM copy for both setups, so that the result does not
    depend on the free RAM: the size of the copy changes the write speed much (1.04 GiB more gave +19%,
    [EXP-0017](../research/EXP-0017-shared-gpu-memory.md)). With the KV cache in RAM (`--kv-resident`), the shared GPU
-   memory limits the copy to about 12.7 GiB: then use a budget of 12 or less.
+   memory limits the copy to about 13.1 GiB: then use a budget of 12 or less.
 
    ```bat
    .venv\Scripts\python.exe vaga\bench_warm.py --a "--config <config A> --label <A> --set-arg=--resident-budget-gib=14" --b "--config <config B> --label <B> --set-arg=--resident-budget-gib=14"
@@ -86,8 +86,14 @@ EXP-0015).
    compare only sessions of one run.
 4. To measure a start with less free RAM, add `--free-start-gib <N>`. The script holds RAM so that N GiB are free
    before each session.
-5. To make the table again later: `.venv\Scripts\python.exe vaga\bench_warm.py --compare <A> <B>`.
-6. To run the comparison in three parts, use `--sessions 1` three times, and swap A and B in the second part. The
+5. For a change of a few percent, let both setups write the same words, because the speed of a drafter depends on the
+   text. First record the words: run one session with `--env STRATA_DUMP_TOKENS_DIR=<folder>`. Then add
+   `--env STRATA_FOLLOW_DIR=<folder>` to both setups, and keep the options of the requests the same. The engine then
+   writes the recorded words, and the drafter still has to propose them. The 95% range of the write speed was then 1.3
+   percentage points wide in one comparison and 15 in another one
+   ([EXP-0034](../research/EXP-0034-engine-round-0.2.44.md)).
+6. To make the table again later: `.venv\Scripts\python.exe vaga\bench_warm.py --compare <A> <B>`.
+7. To run the comparison in three parts, use `--sessions 1` three times, and swap A and B in the second part. The
    sessions are then in the order A, B, B, A, A, B, and `--compare` joins the sessions of each label
    ([EXP-0020](../research/EXP-0020-draft-layer-1207.md)).
 

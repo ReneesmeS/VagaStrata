@@ -75,13 +75,9 @@ class OwnArenas(unittest.TestCase):
 
 
 class WhereItIsSet(unittest.TestCase):
-    def test_the_hosts_server_environment_and_the_engines_environment_use_it(self):
-        runtime = (ROOT / "strata_control" / "runtime.py").read_text(encoding="utf-8")
+    def test_the_server_and_the_engines_environment_use_it(self):
         server = (ROOT / "serve" / "server.py").read_text(encoding="utf-8")
-        self.assertIn("child_env = arena_env(quiet_crash_env(os.environ.copy()))", runtime)      # host -> server
-        self.assertIn("env=arena_env(os.environ.copy())", runtime)                                # launcher -> host
         self.assertIn("env = arena_env(quiet_crash_env(dict(os.environ)))", server)               # server -> engine
-        self.assertIn("limit_own_arenas()", runtime)
         self.assertIn("limit_own_arenas()", server)
 
 

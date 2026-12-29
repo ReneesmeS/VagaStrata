@@ -1,19 +1,23 @@
-"""End-to-end tests of serve/server.py driving tools/q4s_mock_engine.py (the `strata-q4-lite --serve` protocol of Qwen4-35B-A3B's .strata builds), with Qwen4's REAL chat template and a small
-byte-level tokenizer made the way setup makes the real one (strata_tokenizer.extract_hf, pre "qwen35"):
+"""End-to-end tests: serve/server.py as a program of its own, with a stand-in for the engine (serve/fixtures/fake_engine.py), Qwen4's REAL chat template and a small byte-level
+tokenizer made the way setup makes the real one (strata_tokenizer.extract_hf, pre "qwen35"):
 
-- start: the engine gets only the flags it takes (--model, --ple-gguf, --max-ctx), READY, /health, /v1/models
-- chat completions, non-streaming and SSE: the answer, the finish reason, the usage
-- the GEN line: temperature / top_p / top_k / min_p / the penalties (presence 1.5 passes) and never hold=, logprobs=, image= or a loop key
+- start: the engine gets the options of the run config as they are written, READY, /health, /v1/models
+- chat completions, non-streaming and SSE: the answer, the finish reason
+- the GEN line: temperature / top_p / top_k / min_p / the penalties (presence 1.5 passes)
 - the effort levels through the dialect: the prompt says "Reasoning effort is set to high | low | xhigh | off" and ends `<think>` or, for off, `<think></think>`
-- the 400s: logprobs and logit_bias are refused before anything is sent
 - ERR answers one request and the engine stays up; a closed stream is STOPped and the next request runs
+- a client that leaves while its request waits: the request never reaches the engine, and the next one runs
+- a stop of the server during a reply ends the server and its engine; a second start on the same port ends and says why
 
     python -m pytest serve/test_qwen4_serve_e2e.py
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
+import re
+import signal
 import socket
 import subprocess
 import sys
@@ -31,6 +35,7 @@ if str(TERMINAL / "tools") not in sys.path:
     sys.path.insert(0, str(TERMINAL / "tools"))
 
 import strata_tokenizer
+from strata_control import procs
 
 TEMPLATE = TERMINAL / "tests" / "data" / "qwen4" / "chat_template.jinja"
 SPECIAL = ("<|endoftext|>", "<|im_start|>", "<|im_end|>")
@@ -79,14 +84,6 @@ def post_json(url, body, timeout=30.0):
         return json.loads(resp.read().decode("utf-8"))
 
 
-def post_error(url, body):
-    try:
-        post_json(url, body)
-    except urllib.error.HTTPError as e:
-        return e.code, json.loads(e.read().decode("utf-8"))
-    raise AssertionError("expected an HTTP error")
-
-
 def get_json(url, timeout=10.0):
     with urllib.request.urlopen(url, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
@@ -99,26 +96,22 @@ class Harness:
         self.record_path = tmp / "gens.log"
         script_path = tmp / "scripts.json"
         script_path.write_text(json.dumps([self.tok.encode(s, parse_special=True) for s in scripts]), encoding="utf-8")
-        mock = TERMINAL / "tools" / "q4s_mock_engine.py"
+        fake = TERMINAL / "serve" / "fixtures" / "fake_engine.py"
         if os.name == "nt":
-            self.exe = tmp / "strata-q4-lite.bat"
-            self.exe.write_text(f'@echo off\r\n"{sys.executable}" "{mock}" %*\r\n', encoding="utf-8")
+            self.exe = tmp / "vagastrata.bat"
+            self.exe.write_text(f'@echo off\r\nrem it knows --tail-role-token\r\n"{sys.executable}" "{fake}" %*\r\n', encoding="utf-8")
         else:
-            self.exe = tmp / "strata-q4-lite"
-            self.exe.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{mock}" "$@"\n', encoding="utf-8")
+            self.exe = tmp / "vagastrata"
+            self.exe.write_text(f'#!/bin/sh\n# it knows --tail-role-token\nexec "{sys.executable}" "{fake}" "$@"\n', encoding="utf-8")
             self.exe.chmod(0o755)
         self.port = _free_port()
-        model_file = tmp / "Qwen4-35B-A3B-Compact.strata"
-        model_file.write_bytes(b"STRATA\x00\x01")
-        ple = tmp / "Qwen4-35B-A3B-PLE-Q4.gguf"
-        ple.write_bytes(b"GGUF")
-        cfg = {"exe": str(self.exe), "arch": "qwen4exp_q4_lite", "tokenizer": str(self.tok_dir), "model_name": "qwen4-35b-a3b-compact",
-               "args": ["--model", str(model_file), "--ple-gguf", str(ple), "--max-ctx", "32768", *(extra_args or [])],
+        self.args = ["--native", str(tmp / "model.gguf"), "--ple-gguf", str(tmp / "table.gguf"), "--max-context", "32768", "--spec", "2", *(extra_args or [])]
+        cfg = {"exe": str(self.exe), "tokenizer": str(self.tok_dir), "model_name": "qwen4-35b-a3b", "args": self.args, "log": str(tmp / "engine.log"),
                "host": "127.0.0.1", "port": self.port, "open_browser": False}
         cfg.update(cfg_extra or {})
         self.cfg_path = tmp / "run.json"
         self.cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
-        self.env = {"Q4S_MOCK_SCRIPT": str(script_path), "Q4S_MOCK_RECORD": str(self.record_path), **(env or {})}
+        self.env = {"FAKE_ENGINE_SCRIPT": str(script_path), "FAKE_ENGINE_RECORD": str(self.record_path), **(env or {})}
         self.proc = None
         self.base = f"http://127.0.0.1:{self.port}"
 
@@ -126,10 +119,12 @@ class Harness:
         env = os.environ.copy()
         env["PYTHONPATH"] = str(TERMINAL)
         env["STRATA_DATA_DIR"] = str(self.tmp / "data")
-        env["Q4S_MOCK_END_IDS"] = f"{self.ids['<|im_end|>']},{self.ids['<|endoftext|>']}"
+        env["FAKE_ENGINE_END_IDS"] = f"{self.ids['<|im_end|>']},{self.ids['<|endoftext|>']}"
         env.update(self.env)
-        self.proc = subprocess.Popen([sys.executable, str(TERMINAL / "serve" / "server.py"), "--engine", "strata", "--config", str(self.cfg_path), "--host", "127.0.0.1",
-                                      "--port", str(self.port), "--no-api-key"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+        self.environ, self.command = env, [sys.executable, str(TERMINAL / "serve" / "server.py"), "--engine", "strata", "--config", str(self.cfg_path),
+                                           "--host", "127.0.0.1", "--port", str(self.port), "--no-api-key"]
+        self.proc = subprocess.Popen(self.command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
+                                     creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))      # so that Ctrl+Break reaches the server alone
         deadline = time.time() + 40.0
         while time.time() < deadline:
             try:
@@ -150,12 +145,21 @@ class Harness:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
 
+    def starts(self):
+        """The arguments of each start of the engine."""
+        return [json.loads(line.removeprefix("START ")) for line in self.record_path.read_text(encoding="utf-8").splitlines() if line.startswith("START ")]
+
+    def engine_pid(self) -> int:
+        return int([line for line in self.record_path.read_text(encoding="utf-8").splitlines() if line.startswith("PID ")][-1].split()[1])
+
     def gens(self):
         """The GEN lines the engine got: [(key words, prompt text)]."""
         out = []
         if not self.record_path.exists():
             return out
         for line in self.record_path.read_text(encoding="utf-8").splitlines():
+            if line.startswith(("START ", "PID ")):
+                continue
             parts = line.split()
             ids = [int(x) for x in parts[-1].split(",")]
             out.append((parts[2:-1], self.tok.decode(ids)))
@@ -184,22 +188,27 @@ class Serve(unittest.TestCase):
         self.assertEqual(out["choices"][0]["message"]["content"], "ok")
         self.assertEqual(out["choices"][0]["finish_reason"], "stop")
 
-    def test_the_start_line_has_only_the_flags_the_engine_takes(self):
-        h = self.run_harness(extra_args=["--mtp", "/nowhere/m.strata", "--vision", "/nowhere/v.strata", "--pool-workers", "4", "--spec", "3", "--kv", "int8"])
-        ask(h)                                                         # the mock exits 2 on an unknown flag: it answered, so none went through
-        self.assertEqual(len(h.gens()), 1)
-        argv = h.record_path.with_name(h.record_path.name + ".argv").read_text(encoding="utf-8").split()
-        self.assertEqual(argv[argv.index("--kv") + 1], "int8")           # the engine takes --kv (Q4-KV, crash fixed): passed, never dropped; its own default is fp16
-        self.assertEqual(argv[argv.index("--mtp") + 1], "/nowhere/m.strata")        # the draft layer is taken by the engine now (Q4-CORE #53): passed as written
-        self.assertEqual(argv[argv.index("--spec") + 1], "3")
-        for flag in ("--vision", "--pool-workers"):
-            self.assertNotIn(flag, argv)
+    def test_the_engine_gets_the_options_of_the_run_config_as_they_are_written(self):
+        h = self.run_harness(extra_args=["--kv", "int8", "--kv-resident", 20480, "--draft", "dflash2", "--draft-model", "/m/d.pack", "--draft-conf", 0.7, "--resident-experts"])
+        ask(h)                                                          # an option that the engine does not know would have ended the start
+        self.assertEqual(h.starts(), [["--serve", *map(str, h.args)]])
 
-    def test_a_kv_word_the_engine_does_not_take_is_the_default(self):
-        h = self.run_harness(extra_args=["--kv", "k8v8"])                # not a format: serve passes int8 (the host exits 2 on the word itself)
-        ask(h)
-        argv = h.record_path.with_name(h.record_path.name + ".argv").read_text(encoding="utf-8").split()
-        self.assertEqual(argv[argv.index("--kv") + 1], "int8")
+    def test_a_dflash2_that_does_not_start_is_left_out_and_the_metrics_say_why(self):
+        h = self.run_harness(extra_args=["--draft", "dflash2", "--draft-model", "/m/d.pack", "--draft-fallback", "none", "--kv", "int8"], env={"FAKE_ENGINE_NO_DRAFTER": "1"})
+        self.assertEqual(ask(h)["choices"][0]["message"]["content"], "ok")
+        first, second = h.starts()
+        self.assertIn("dflash2", first)
+        self.assertEqual(second, [a for a in first if a not in ("--draft", "dflash2", "--draft-model", "/m/d.pack", "--draft-fallback", "none")])
+        engine = get_json(h.base + "/metrics")["engine"]
+        self.assertEqual((engine["drafting"], engine["drafting_note"]), ("off", "drafting: off (DFlash2 didn't start)"))
+
+    def test_the_level_stays_at_the_top_of_the_prompt(self):
+        """"effort_position": "end" is for templates that take the level at the end. The engine then would get --tail-role-token, which this stand-in refuses."""
+        h = self.run_harness(cfg_extra={"effort_position": "end"})
+        ask(h, "hello", reasoning_effort="low")
+        self.assertNotIn("--tail-role-token", h.starts()[0])
+        prompt = h.gens()[-1][1]
+        self.assertLess(prompt.index("Reasoning effort is set to low."), prompt.index("hello"))
 
     def test_the_gen_line_keys(self):
         h = self.run_harness(scripts=("</think>ok<|im_end|>", "</think>ok<|im_end|>"))
@@ -217,11 +226,6 @@ class Serve(unittest.TestCase):
         self.assertEqual(words.get("min_p"), "0.05")
         self.assertEqual(words.get("top_k"), "64")                      # capped at 64
         self.assertEqual(words.get("seed"), "7")
-        for line_keys, _ in h.gens():
-            for k in line_keys:
-                name = k.split("=")[0]
-                self.assertIn(name, {"temperature", "top_p", "top_k", "min_p", "seed", "penalty_repeat", "penalty_freq", "penalty_present", "penalty_last_n", "pen_from", "thinking"}, k)
-                self.assertFalse(name.startswith(("hold", "logprobs", "image", "loop", "pin", "ckpt", "img_keys", "allowed", "cvec")), k)
 
     def test_the_effort_levels_through_the_dialect(self):
         h = self.run_harness(scripts=("</think>ok<|im_end|>",))
@@ -239,21 +243,16 @@ class Serve(unittest.TestCase):
         self.assertIn("Reasoning effort is set to high.", h.gens()[-1][1])
 
     def test_a_config_effort_is_the_default_and_the_request_wins(self):
-        h = self.run_harness(cfg_extra={"effort": "off", "thinking": "off", "reasoning_effort": "none"})
+        h = self.run_harness(cfg_extra={"reasoning_effort": "none"})
         ask(h)
         self.assertIn("Reasoning effort is set to off.", h.gens()[-1][1])
         ask(h, reasoning_effort="low")
         self.assertIn("Reasoning effort is set to low.", h.gens()[-1][1])
 
-    def test_logprobs_and_logit_bias_are_refused_before_anything_is_sent(self):
-        h = self.run_harness()
-        code, body = post_error(h.base + "/v1/chat/completions", {"model": "qwen4-35b-a3b", "messages": [{"role": "user", "content": "hi"}], "logprobs": True, "top_logprobs": 2, "max_tokens": 4})
-        self.assertEqual(code, 400)
-        self.assertIn("Qwen4-35B-A3B engine", json.dumps(body))
-        code, body = post_error(h.base + "/v1/chat/completions", {"model": "qwen4-35b-a3b", "messages": [{"role": "user", "content": "hi"}], "logit_bias": {"5": 1}, "max_tokens": 4})
-        self.assertEqual(code, 400)
-        self.assertEqual(h.gens(), [])                                  # nothing reached the engine
-        self.assertEqual(ask(h)["choices"][0]["message"]["content"], "ok")      # and it is still up
+    def test_the_config_can_name_the_highest_level_of_this_model(self):
+        h = self.run_harness(cfg_extra={"reasoning_effort": "xhigh"})
+        ask(h)
+        self.assertIn("Reasoning effort is set to xhigh.", h.gens()[-1][1])
 
     def test_a_streamed_answer(self):
         h = self.run_harness(scripts=("</think>hello<|im_end|>",))
@@ -272,41 +271,79 @@ class Serve(unittest.TestCase):
         self.assertEqual(text, "hello")
         self.assertEqual(finish, "stop")
 
-    def loop_file(self):
-        d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(d.cleanup)
-        p = Path(d.name) / "Qwen4-35B-A3B-Loop.safetensors"
-        p.write_bytes(b"x")
-        return str(p)
-
-    def test_loop_on_starts_with_the_two_flags_and_a_thinking_off_request_runs_the_stock_pass(self):
-        h = self.run_harness(scripts=("</think>ok<|im_end|>",), cfg_extra={"qwen4_loop": self.loop_file()})
-        ask(h, "hello", reasoning_effort="off")                        # the Loop file bypasses the loop with Effort Off: the server sends loop_passes=1 (loop_direct_t1 by default for a .strata Loop)
+    def test_a_loaded_loop_is_bypassed_for_thinking_off_when_the_config_asks_for_it(self):
+        loop = ["--loop-adapter", "/m/loop.safetensors", "--loop-passes", "2"]
+        h = self.run_harness(extra_args=loop, cfg_extra={"loop_direct_t1": True})
+        ask(h, "hello", reasoning_effort="off")
         self.assertIn("loop_passes=1", h.gens()[-1][0])
-        ask(h, "hello", reasoning_effort="high")                       # thinking: the engine's own Loop (no key)
+        ask(h, "hello", reasoning_effort="high")                        # thinking: the engine's own Loop (no key)
         self.assertFalse([k for k in h.gens()[-1][0] if k.startswith("loop")], h.gens()[-1][0])
-        ask(h, "hello", reasoning_effort="high", loop_passes=2)        # an explicit request value (the loaded passes) is validated against the engine's INFO and sent
+        ask(h, "hello", reasoning_effort="high", loop_passes=2)         # a request can name the loaded number of passes
         self.assertIn("loop_passes=2", h.gens()[-1][0])
 
-    def test_an_engine_older_than_the_loop_or_loop_off_gets_no_loop_keys(self):
-        h = self.run_harness(scripts=("</think>ok<|im_end|>",), cfg_extra={"qwen4_loop": self.loop_file()}, env={"Q4S_MOCK_OLD": "1"})      # INFO says loop=0: the keys would be answered ERR
-        ask(h, "hello", reasoning_effort="off")
-        self.assertFalse([k for k in h.gens()[-1][0] if k.startswith("loop")], h.gens()[-1][0])
-        h2 = self.run_harness(scripts=("</think>ok<|im_end|>",))       # no Loop key in the config: no flags, no keys
-        ask(h2, "hello", reasoning_effort="off")
-        self.assertFalse([k for k in h2.gens()[-1][0] if k.startswith("loop")], h2.gens()[-1][0])
-
     def test_an_err_answers_one_request_and_the_engine_stays_up(self):
-        bad_id = ord("~")                                                   # a plain byte of the prompt: the mock answers ERR to a prompt that has it
-        h = self.run_harness(scripts=("</think>ok<|im_end|>",), env={"Q4S_MOCK_ERR_ID": str(bad_id)})
+        bad_id = ord("~")                                                   # a plain byte of the prompt: the stand-in answers ERR to a prompt that has it
+        h = self.run_harness(scripts=("</think>ok<|im_end|>",), env={"FAKE_ENGINE_ERR_ID": str(bad_id)})
         with self.assertRaises(urllib.error.HTTPError) as cm:
             ask(h, "x ~ y")
         self.assertGreaterEqual(cm.exception.code, 400)
         self.assertEqual(ask(h, "hello")["choices"][0]["message"]["content"], "ok")      # the engine is still up: the next request runs
 
+    def test_a_stop_during_a_reply_ends_the_server_and_its_engine(self):
+        h = self.run_harness(scripts=("</think>" + "0123456789 " * 300 + "<|im_end|>",), env={"FAKE_ENGINE_DELAY": "0.02"})        # a reply of a minute or more
+        body = json.dumps({"stream": True, "max_tokens": 4000, "messages": [{"role": "user", "content": "hi"}]}).encode("utf-8")
+        with urllib.request.urlopen(urllib.request.Request(h.base + "/v1/chat/completions", data=body, headers={"Content-Type": "application/json"}), timeout=30) as resp:
+            while b'"content": "0' not in (line := resp.readline()):
+                self.assertTrue(line, "the reply ended early")
+            engine = h.engine_pid()
+            token = procs.start_token(engine)
+            self.assertTrue(token, "the engine runs")
+            h.proc.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGTERM)
+            h.proc.wait(timeout=30)                                      # it does not wait for the end of the reply
+        deadline = time.time() + 15
+        while procs.start_token(engine) == token and time.time() < deadline:
+            time.sleep(0.1)
+        self.assertNotEqual(procs.start_token(engine), token, "the engine is still there")
+
+    def test_a_second_start_on_the_same_port_ends_and_says_why(self):
+        h = self.run_harness()
+        second = subprocess.run(h.command, env=h.environ, capture_output=True, text=True, timeout=30)
+        self.assertEqual(second.returncode, 2, second.stderr)
+        self.assertIn(f"port {h.port} is already in use", second.stderr)
+        self.assertEqual(len(h.starts()), 1, "it started no engine")
+        self.assertEqual(ask(h)["choices"][0]["message"]["content"], "ok")
+
+    def test_a_client_that_leaves_the_queue_gives_up_its_turn(self):
+        h = self.run_harness(scripts=("</think>" + "0123456789 " * 300 + "<|im_end|>", "</think>ok<|im_end|>"), env={"FAKE_ENGINE_DELAY": "0.02"})
+
+        def stream(text):
+            conn = http.client.HTTPConnection("127.0.0.1", h.port, timeout=30)
+            self.addCleanup(conn.close)
+            conn.request("POST", "/v1/chat/completions", headers={"Content-Type": "application/json"},
+                         body=json.dumps({"stream": True, "max_tokens": 4000, "messages": [{"role": "user", "content": text}]}))
+            return conn
+
+        def until(check, what):
+            deadline = time.time() + 15
+            while not check(work := get_json(h.base + "/v1/telemetry")["work"]):
+                self.assertLess(time.time(), deadline, f"not seen: {what}: {work}")
+                time.sleep(0.02)
+        first = stream("first")
+        reply = first.getresponse()
+        while b'"content": "0' not in (line := reply.readline()):
+            self.assertTrue(line, "the reply ended early")
+        second = stream("second")
+        until(lambda work: any(r["state"] == "queued" for r in work["requests"]), "the request that waits")
+        second.close()
+        until(lambda work: work["client_disconnect_cancels"] == 1, "the client that left")
+        reply.close()
+        first.close()
+        self.assertEqual(ask(h, "third")["choices"][0]["message"]["content"], "ok")
+        self.assertEqual([re.search("first|second|third", prompt)[0] for _keys, prompt in h.gens()], ["first", "third"])
+
     def test_a_closed_stream_is_stopped_and_the_next_request_runs(self):
         long_script = "a" * 200 + "<|im_end|>"
-        h = self.run_harness(scripts=(long_script, "</think>ok<|im_end|>"), env={"Q4S_MOCK_DELAY": "0.02"})
+        h = self.run_harness(scripts=(long_script, "</think>ok<|im_end|>"), env={"FAKE_ENGINE_DELAY": "0.02"})
         req = urllib.request.Request(h.base + "/v1/chat/completions", data=json.dumps({"model": "qwen4-35b-a3b", "stream": True, "max_tokens": 400,
                                                                                     "messages": [{"role": "user", "content": "hi"}]}).encode("utf-8"),
                                      headers={"Content-Type": "application/json"}, method="POST")

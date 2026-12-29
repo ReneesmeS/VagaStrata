@@ -9,7 +9,7 @@ This page lists the model files that we use with this fork. Each file is downloa
 |---|---|---:|---|---|---|---|
 | Qwen4-35B-A3B UD-IQ4_XS | `Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf` (the model) | 20,516,282,464 | `9ac1d6d207656af457571f7acd06896f0af1a71c40cd14ea1c99d2c1d2bd1832` | `unsloth/Qwen4-35B-A3B-GGUF` at revision `9bf175881f72` (the draft layer of 2026-12-07; until 2026-12-08: revision `85a51187d937`, SHA-256 `513d029c...120c`) | VagaStrata, llama.cpp | 2026-12-04 |
 | Qwen4-35B-A3B UD-IQ4_XS | `Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf` (the n-gram table) | 11,520,258,240 | `419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4` | same | VagaStrata, llama.cpp | 2026-12-04 |
-| Qwen4-35B-A3B picture encoder | `mmproj-F16.gguf` (vision tower and projector, `qwen3vl_merger`) | 899,283,200 | `3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6` | same, revision `85a51187d937` | `strata-vision` ([EXP-0014](EXP-0014-pictures.md)) | 2026-12-05 |
+| Qwen4-35B-A3B picture encoder | `mmproj-F16.gguf` (vision tower and projector, `qwen3vl_merger`) | 899,283,200 | `3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6` | same, revision `85a51187d937` | `vagastrata-vision.exe` ([EXP-0014](EXP-0014-pictures.md)) | 2026-12-05 |
 | Qwen4-35B-A3B DFlash2 drafter | `model.safetensors` (and `config.json`) | 790,326,352 | `50dd263ecee4e8e8ec26c1a7c3d3b9630450305483c35cad2f4b60cb7ad3dc9d` | `RadixArk/Qwen4-35B-A3B-Dflash2` at revision `e2d573467f83` (Apache-2.0) | the DFlash2 pack ([EXP-0030](EXP-0030-dflash2.md)) | 2026-12-22 |
 
 Shard 2 is the same file for all Unsloth quants of Qwen4-35B-A3B. A second quant needs only its shard 1.

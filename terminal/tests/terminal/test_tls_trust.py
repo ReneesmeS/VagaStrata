@@ -82,33 +82,6 @@ class Plain(unittest.TestCase):
         self.assertRegex(text, r"will not skip the check")
         self.assertNotRegex(text.lower(), r"verify\s*=\s*false|insecure|disable (the )?verification|turn off (the )?(certificate|verification)")
 
-    def test_setup_urlopen_raises_the_plain_problem(self):
-        import setup
-        request = types.SimpleNamespace(full_url="https://github.com/x/y")
-        with mock.patch.object(setup.acquisition, "require", lambda *a, **k: None), \
-                mock.patch.object(setup.netpolicy, "urlopen", side_effect=cert_error()):
-            with self.assertRaises(tls.CertificateProblem) as cm:
-                setup._urlopen(request)
-        self.assertIn("github.com", str(cm.exception))
-        self.assertNotIn("CERTIFICATE_VERIFY_FAILED", str(cm.exception))
-
-    def test_setup_urlopen_leaves_other_errors_alone(self):
-        import setup
-        refused = urllib.error.URLError(ConnectionRefusedError())
-        with mock.patch.object(setup.acquisition, "require", lambda *a, **k: None), \
-                mock.patch.object(setup.netpolicy, "urlopen", side_effect=refused):
-            with self.assertRaises(urllib.error.URLError):
-                setup._urlopen(types.SimpleNamespace(full_url="https://github.com/x"))
-
-    def test_the_update_reader_gives_the_plain_message(self):
-        from strata_control import transfer
-        with mock.patch.object(transfer, "check_url_policy", lambda url: None), \
-                mock.patch.object(transfer._opener, "open", side_effect=cert_error()):
-            with self.assertRaises(transfer.TransferError) as cm:
-                transfer.read_small("https://updates.example.org/feed.json")
-        self.assertIn("antivirus", str(cm.exception))
-        self.assertNotIn("urlopen", str(cm.exception))
-
 
 if __name__ == "__main__":
     unittest.main()

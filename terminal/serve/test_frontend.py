@@ -177,6 +177,34 @@ class UnreadContentParts(unittest.TestCase):
                       self.template.render(msgs[0], tools=msgs[1], **msgs[2]))
 
 
+class InvisibleCharactersInAToolName(unittest.TestCase):
+    """#10785: a zero-width character in a call's name; the call reaches the client under the declared name."""
+
+    def call(self, name, declared):
+        from serve.frontend import OutputParser
+        p = OutputParser(thinking=False, tools=[{"name": n, "parameters": {"type": "object", "properties": {"a": {"type": "string"}}}}
+                                                for n in declared], recover=True)
+        evs = p.feed(f"<tool_call>\n<function={name}>\n<parameter=a>\nx\n</parameter>\n</function>\n</tool_call>") + p.finish()
+        return [e.call.name for e in evs if e.kind == "tool_call"]
+
+    def test_the_declared_name_is_found(self):
+        self.assertEqual(self.call("wri\u200bte", ["write", "read"]), ["write"])
+        self.assertEqual(self.call("fs\u200bread", ["fs.read"]), ["fs.read"])
+        self.assertEqual(self.call("fs\u200b\u200dread", ["fs_read"]), ["fs_read"])
+
+    def test_two_tools_that_match_are_no_match(self):
+        from serve.frontend import _AliasMap
+        m = _AliasMap({}, declared=("fs.read", "fs_read"))
+        self.assertIsNone(m.get("fs\u200bread"))
+        self.assertNotIn("fs\u200bread", m)
+        self.assertEqual(m.get("fs.read"), "fs.read")
+
+    def test_a_plain_map_otherwise(self):
+        from serve.frontend import _AliasMap
+        m = _AliasMap({"exec": "exec_command"}, declared=("exec_command",))
+        self.assertEqual((m.get("exec"), m.get("other"), m.get("other", "d"), m.get(None)), ("exec_command", None, "d", None))
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -6,10 +6,10 @@
 What is proven:
   * tools/strata_quant_tables.py is exactly what tools/gen_strata_quant_tables.py makes from the GGUF reference tables;
   * the type table agrees with tools/gguf_reader.py and (when it is available) with gguf-py;
-  * with llama.cpp's gguf-py (third_party/strata-gguf-py, or $STRATA_GGUF_PY): every dequantizer and quantizer gives bit-identical results
+  * with llama.cpp's gguf-py (a folder named by $STRATA_GGUF_PY): every dequantizer and quantizer gives bit-identical results
     on random and edge-case blocks, the writer produces byte-identical files, and the reader gives the same fields and tensors;
-  * without gguf-py: the same inputs give the digests recorded from gguf-py (tools/strata_gguf_digests.json), so the exactness stays checked
-    after the vendored copy is gone.
+  * without gguf-py: the same inputs give the digests recorded from gguf-py (tools/strata_gguf_digests.json), so the exactness stays checked.
+    gguf-py is not in the tree (removed on 2026-12-27).
 """
 from __future__ import annotations
 
@@ -47,12 +47,12 @@ QUANT_TYPES = ("BF16", "Q8_0", "Q4_0", "Q4_1", "Q5_0", "Q5_1")
 
 
 def load_gguf_py():
-    for c in (os.environ.get("STRATA_GGUF_PY"), ROOT.parent / "engine" / "third_party" / "strata-gguf-py"):
-        if c and (Path(c) / "gguf" / "__init__.py").is_file():
-            if str(c) not in sys.path:
-                sys.path.insert(0, str(c))
-            return importlib.import_module("gguf")
-    return None
+    folder = os.environ.get("STRATA_GGUF_PY")
+    if not folder or not (Path(folder) / "gguf" / "__init__.py").is_file():
+        return None
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+    return importlib.import_module("gguf")
 
 
 GGUF = load_gguf_py()
@@ -100,6 +100,13 @@ def floats_for(seed: int, cols: int = 64, rows: int = 40) -> np.ndarray:
     return x
 
 
+def any_bits() -> np.ndarray:
+    """float32 values of random bits; the first ones are ties, infinities, NaNs and a subnormal"""
+    bits = np.random.default_rng(5).integers(0, 2 ** 32, size=(8, 4096), dtype=np.uint64).astype(np.uint32)
+    bits[0, :8] = [0x3F808000, 0x3F818000, 0x3F800000, 0x7F800000, 0xFF800000, 0x7FC00001, 0x7F800001, 0x00000001]
+    return bits.view(np.float32)
+
+
 def special_floats() -> np.ndarray:
     v = np.array([0.0, -0.0, 1.0, -1.0, 1.0000001, 65504.0, 3.4e38, -3.4e38, 1e-40, -1e-40, np.inf, -np.inf, np.nan, 0.15625, 3.0517578e-05,
                   1.00390625, 1.00585938, 1.0078125, 2.5, 3.5], dtype=np.float32)
@@ -121,6 +128,27 @@ def sha(a: np.ndarray) -> str:
     return hashlib.sha256(np.ascontiguousarray(a).tobytes()).hexdigest()
 
 
+@contextlib.contextmanager
+def small_groups():
+    """our quantizers go through a large tensor in groups of blocks (_CHUNK_ELEMS values): a small group here, so that a test needs no large tensor"""
+    old, SQ._CHUNK_ELEMS = SQ._CHUNK_ELEMS, 256 * 7
+    try:
+        yield
+    finally:
+        SQ._CHUNK_ELEMS = old
+
+
+def view(lib, path) -> str:
+    """what a reader says about a file: the same text for the same answers"""
+    r = lib.GGUFReader(path)
+    rows = ["alignment %d, data at %d" % (r.alignment, r.data_offset)]
+    rows += ["%s %s %r" % (k, [int(t) for t in f.types], f.contents()) for k, f in r.fields.items()]
+    rows += ["%s: type %d, shape %s, %d values, %d bytes at %d, field at %d, %s %s %s" % (
+        t.name, int(t.tensor_type), [int(v) for v in t.shape], t.n_elements, t.n_bytes, t.data_offset, t.field.offset, t.data.dtype, t.data.shape,
+        sha(np.asarray(t.data))) for t in r.tensors]
+    return "\n".join(rows)
+
+
 def outputs(lib) -> dict:
     """every deterministic output the tests compare, as sha256, computed with `lib` (a gguf-py module or strata_gguf)"""
     Q = lib.GGMLQuantizationType
@@ -137,6 +165,21 @@ def outputs(lib) -> dict:
             x = floats_for(seed, cols=64)
             out["q/%s/%d" % (name, seed)] = sha(lib.quants.quantize(x, Q[name]))
         out["q/%s/special" % name] = sha(lib.quants.quantize(np.repeat(special_floats(), 2, axis=1)[:, :32].copy().reshape(1, 32), Q[name]))
+    out["q/BF16/bits"] = sha(lib.quants.quantize(any_bits(), Q.BF16))                    # NaNs, infinities, subnormals and rounding ties
+    for name, dtype in (("F32", np.float32), ("F16", np.float16)):
+        x = np.concatenate([np.arange(12), [-0.5, 1e-7, 65504]]).astype(dtype)
+        out["deq/%s" % name] = sha(lib.quants.dequantize(x.view(np.uint8), Q[name]).astype(np.float32).view(np.uint32))
+    with small_groups():
+        out["deq/Q4_K/groups"] = sha(lib.quants.dequantize(blocks_for("Q4_K", 9, n=300).reshape(3, -1), Q.Q4_K).astype(np.float32).view(np.uint32))
+        out["q/Q8_0/groups"] = sha(lib.quants.quantize(floats_for(3, cols=64, rows=200), Q.Q8_0))
+    for t, (block, size) in lib.GGML_QUANT_SIZES.items():
+        out["type/%s" % t.name] = "%d: %d values in %d bytes" % (int(t), block, size)
+    with tmpdir() as d:                                                                  # whole files, byte for byte
+        for align in (None, 64):
+            p = Path(d) / "a.gguf"
+            write_sample(lib, p, align)
+            out["file/%s" % (align or "default")] = hashlib.sha256(p.read_bytes()).hexdigest()
+            out["view/%s" % (align or "default")] = hashlib.sha256(view(lib, p).encode()).hexdigest()
     return out
 
 
@@ -172,7 +215,7 @@ class Oracle(unittest.TestCase):
 
     def setUp(self):
         if GGUF is None:
-            self.skipTest("no gguf-py (third_party/strata-gguf-py or STRATA_GGUF_PY)")
+            self.skipTest("no gguf-py: set STRATA_GGUF_PY")
 
     def test_dequantize_is_bit_identical(self):
         for name in DEQ_TYPES:
@@ -215,10 +258,7 @@ class Oracle(unittest.TestCase):
                 self.assertTrue(np.array_equal(got, want), "%s seed %d" % (name, seed))
 
     def test_bf16_specials_and_rounding_ties(self):
-        rng = np.random.default_rng(5)
-        bits = rng.integers(0, 2 ** 32, size=(8, 4096), dtype=np.uint64).astype(np.uint32)
-        bits[0, :8] = [0x3F808000, 0x3F818000, 0x3F800000, 0x7F800000, 0xFF800000, 0x7FC00001, 0x7F800001, 0x00000001]   # ties, inf, NaNs, subnormal
-        x = bits.view(np.float32)
+        x = any_bits()
         want = GGUF.quants.quantize(x, GGUF.GGMLQuantizationType.BF16)
         got = SG.quants.quantize(x, SG.GGMLQuantizationType.BF16)
         self.assertTrue(np.array_equal(got, want))
@@ -362,8 +402,8 @@ class Container(unittest.TestCase):
                 self.assertEqual(a.data.dtype, b.data.dtype, a.name)
                 self.assertTrue(np.array_equal(np.asarray(a.data).view(np.uint8), np.asarray(b.data).view(np.uint8)), a.name)
 
-    def test_the_slim_copy_loop_is_the_same(self):
-        """tools/nvfp4_local_pack.py cmd_slim: every KV and every tensor of a file copied through reader + writer"""
+    def test_a_copy_through_reader_and_writer_is_the_same(self):
+        """every KV and every tensor of a file: the copy has the bytes of the file"""
         with tmpdir() as d:
             src = Path(d) / "src.gguf"
             write_sample(SG, src)
@@ -389,8 +429,8 @@ class Container(unittest.TestCase):
                 w.close()
                 del rd
                 outs.append(Path(d) / ("o%d.gguf" % len(outs)))
-            for o in outs[1:]:
-                self.assertEqual(outs[0].read_bytes(), o.read_bytes())
+            for o in outs:
+                self.assertEqual(src.read_bytes(), o.read_bytes())
 
 
 class Frozen(unittest.TestCase):
@@ -407,13 +447,14 @@ class Frozen(unittest.TestCase):
             if k in got:
                 self.assertEqual(got[k], v, k)
         self.assertEqual(sorted(k for k in want if k not in got), [], "recorded outputs we do not compute")
-        self.assertEqual(sorted(k for k in got if k not in want and not k.startswith("deq/Q2_0/")), [], "outputs not recorded: run --freeze")
+        extra = sorted(k for k in got if k not in want and not k.startswith("deq/Q2_0/"))
+        self.assertEqual([k for k in extra if not k.startswith("type/")], [], "outputs not recorded: run --freeze")
 
 
 if __name__ == "__main__":
     if "--freeze" in sys.argv:
         if GGUF is None:
-            sys.exit("--freeze needs gguf-py (third_party/strata-gguf-py or STRATA_GGUF_PY)")
+            sys.exit("--freeze needs gguf-py: set STRATA_GGUF_PY")
         DIGESTS.write_text(json.dumps(outputs(GGUF), indent=1, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
         print("wrote", DIGESTS)
         sys.exit(0)

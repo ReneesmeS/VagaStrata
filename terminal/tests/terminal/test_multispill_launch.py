@@ -1,15 +1,9 @@
-"""Two small cards on a layer split (MULTISPILL, round 0212): what the launcher says when a card runs out of memory.
-
-The final line of a failed start is the engine's own reason, not the picture reader's harmless "ggml_cuda_init: ... no CUDA-capable device" that it prints when the
-cards are full and it runs on the processor; the next step does not tell the person to change the context or the number of requests.  Nothing here starts an engine."""
+"""The reason of a start that ran out of memory (strata_control/vram_fit.py engine_stop_reason) is the engine's own line, not the picture reader's harmless
+"ggml_cuda_init: ... no CUDA-capable device" that it prints when the cards are full and it runs on the processor."""
 from __future__ import annotations
 
-import json
-import tempfile
 import unittest
-from pathlib import Path
 
-from strata_cli.launch import runner as R
 from strata_control import vram_fit
 
 # the log of the 2 x 8 GB start that failed (HYBRID, srv118, 2 x RTX PRO 6000 held to 8 GB free by hogs, 128K): the engine's reason, then the picture reader's line
@@ -43,35 +37,6 @@ class TheEnginesReason(unittest.TestCase):
     def test_the_last_memory_line_wins(self):
         lines = ["strata generate: layer split, CUDA1 expert cache: no room", "strata serve: the GPU has too little free VRAM for the prompt path: x"]
         self.assertTrue(vram_fit.engine_stop_reason(lines).startswith("the GPU has too little free VRAM"))
-
-
-class TheLastLine(unittest.TestCase):
-    def explain(self, lines, **result):
-        with tempfile.TemporaryDirectory() as tmp:
-            log = Path(tmp) / "engine.log"
-            log.write_text("\n".join(lines) + "\n", encoding="utf-8")
-            cfg = Path(tmp) / "run.json"
-            cfg.write_text(json.dumps({"exe": "e", "args": [], "log": str(log)}), encoding="utf-8")
-            return R.explain_engine_exit({"state": "failed", "error": "server_exited", "engine_exit_code": 1, **result}, cfg)
-
-    def test_a_prompt_path_stop_shows_the_engines_line_and_a_next_step_that_keeps_the_context(self):
-        text, nxt = self.explain(SERVE_STOP)
-        self.assertIn("too little free VRAM for the prompt path", text)
-        self.assertNotIn("ggml_cuda_init", text)
-        self.assertNotIn("no CUDA-capable device", text)
-        self.assertIn("were not changed", nxt, "the context and the requests stay what the person chose")
-        self.assertIn("fewer cards", nxt)
-        self.assertNotIn("--context 16k", nxt, "the old advice asked for a smaller context")
-
-    def test_a_stage_cache_stop_shows_the_engines_line(self):
-        text, _ = self.explain(CACHE_STOP)
-        self.assertIn("layer split, CUDA1 expert cache: no room", text)
-        self.assertNotIn("ggml_cuda_init", text)
-
-    def test_a_stop_for_another_reason_is_worded_as_before(self):
-        text, nxt = self.explain(["strata generate: cudaMalloc failed", "unsupported quant type 99"])
-        self.assertIn("unsupported quant type 99", text)
-        self.assertNotIn("were not changed", nxt)
 
 
 if __name__ == "__main__":

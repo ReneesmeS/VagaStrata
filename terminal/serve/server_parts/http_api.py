@@ -12,9 +12,7 @@ import socketserver
 import sys
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from strata_control import engine_component
 from strata_control import reader_room
-from strata_control import hipblaslt_tuning
 
 from serve.server_parts.base import LOOPBACK_NAMES
 
@@ -85,7 +83,7 @@ def warn_tight_ram(arena_mib) -> None:
               f"{total / 2**30:.0f} GB, leaving {left:.1f} GB for everything else. "
               + ("Linux may stop the engine in the middle of an answer. " if os.name != "nt" else
                  "Windows will slow down (paging to disk). ")
-              + "Close other programs, or run START-HERE --setup and pick a smaller size (Q2_0 / IQ2_XS).", flush=True)
+              + "Close other programs, or use a smaller quantization of the model.", flush=True)
 
 
 def warn_budget_over_ram(args) -> str | None:
@@ -106,7 +104,7 @@ def warn_budget_over_ram(args) -> str | None:
         return None
     msg = (f"WARNING: the RAM budget for experts is {budget:g} GiB (--resident-budget-gib), but this PC has "
            f"{free:.0f} GiB free of {total:.0f} GiB: what does not fit goes to swap or is read from disk, which can make "
-           "decoding very slow. Lower it (setup sizes it for this PC) or remove the argument to let the engine choose.")
+           "decoding very slow. Lower it, or remove the argument to let the engine choose.")
     print("[strata] " + msg, flush=True)
     return msg
 
@@ -138,8 +136,8 @@ def desktop_vram_note(backend, vram_free_mib, args: list, desktop: bool) -> str:
         return ""
     return (f"[strata] note: {vram_free_mib} MiB of VRAM free with the model loaded. If this AMD card also drives your "
             "desktop and the desktop or apps crash after the start (the driver moves the expert cache to RAM and "
-            "the OOM killer ends the session), keep more VRAM free: ./setup.sh --vram-reserve-mib "
-            f"{DESKTOP_RESERVE_MIB} (remembered; the expert cache gets "
+            "the OOM killer ends the session), keep more VRAM free: \"--vram-reserve-mib\", "
+            f"\"{DESKTOP_RESERVE_MIB}\" in the args of the run config (the expert cache gets "
             f"{(DESKTOP_RESERVE_MIB - reserve) / 1024:.1f} GB less, a few % of speed)")
 
 
@@ -333,7 +331,7 @@ SHARED_KEYS = ("reasoning_effort", "reasoning_budget_tokens", "temperature", "to
                "experimental_speed_projection")
 
 
-def load_shared_settings(path, warn=print, *, hy4: bool = False) -> dict:
+def load_shared_settings(path, warn=print) -> dict:
     """The Chat settings kept next to a config between starts, read so that one bad key cannot erase the others.
 
     The strict reader below belongs to POST /settings, where a client is there to be told which key is wrong and can
@@ -358,13 +356,13 @@ def load_shared_settings(path, warn=print, *, hy4: bool = False) -> dict:
     out = {}
     for key, value in doc.items():
         try:
-            out.update(clean_shared_defaults({key: value}, hy4=hy4))
+            out.update(clean_shared_defaults({key: value}))
         except ValueError as e:
             warn(f"[strata] one Chat setting in {path} is skipped ({e}); the others still apply")
     return out
 
 
-def clean_shared_defaults(d, hy4: bool = False, qwen4: bool = False) -> dict:
+def clean_shared_defaults(d, qwen4: bool = False) -> dict:
     """The Chat settings other apps get (POST /settings): only known keys, each checked; ValueError names a bad one."""
     if d is None:
         return {}
@@ -376,13 +374,8 @@ def clean_shared_defaults(d, hy4: bool = False, qwen4: bool = False) -> dict:
             continue
         number = isinstance(value, (int, float)) and not isinstance(value, bool)
         if key == "reasoning_effort":
-            if hy4 and value == "xhigh":
-                value = "max"
-            elif hy4 and value == "no_think":
-                value = "none"
-            if value not in ("none", "low", "medium", "high") + (("max",) if hy4 else ()) + (("xhigh",) if qwen4 else ()):    # Hy4's template also has max, Qwen4-35B-A3B's thinking effort has xhigh
-                raise ValueError("reasoning_effort: none, low, medium, high or max" if hy4
-                                 else "reasoning_effort: none, low, medium, high or xhigh" if qwen4
+            if value not in ("none", "low", "medium", "high") + (("xhigh",) if qwen4 else ()):    # Qwen4-35B-A3B's thinking effort has xhigh
+                raise ValueError("reasoning_effort: none, low, medium, high or xhigh" if qwen4
                                  else "reasoning_effort: none, low, medium or high")
         elif key == "temperature":
             if not number or not 0 <= value <= 2:
@@ -485,36 +478,6 @@ def lift_reasoning_effort_arg(cfg: dict) -> None:
 SAMPLING_ALIASES = {"repeat_penalty": "repetition_penalty", "repeat_last_n": "penalty_last_n"}
 
 
-def apply_saved_tuning(cfg: dict, *, say=None) -> dict:
-    """The run config with the active saved tuning for its choices put on top (strata_control/presets.py), with no measurement.
-    Every start path runs this (the Terminal, `runtime start`, the app's load, a restart of the app, an unload and a load), so the
-    tuning is applied every time and never re-measured. A tune's own worker sets STRATA_NO_PRESET so that it measures the
-    configuration it was given. Never fails a start: a store that cannot be read means the configuration as it is."""
-    if os.environ.get("STRATA_NO_PRESET"):
-        return cfg
-    say = say or (lambda line: print(line, flush=True))
-    try:
-        from strata_control import presets as _presets
-        out, applied = _presets.overlay(cfg)
-        if applied.get("applied"):
-            changes = {**(applied.get("args") or {}), **(applied.get("env") or {})}
-            note = applied.get("notice") or ""
-            say(f"[strata] saved tuning '{applied['preset']['name']}' applied: "
-                f"{' '.join(f'{k} {v}' for k, v in changes.items()) or 'the standard settings (nothing to change)'}"
-                f"{'; ' + note if note and 'identical' not in note else ''}")
-            for warning in applied.get("warnings") or []:   # #3844: outside the range the tuner tries, kept
-                say(f"[strata] warning: {warning}")
-            if applied.get("state") == "soft":
-                say("[strata] this PC or engine changed since it was saved (" + "; ".join(applied["reasons"]) +
-                    "): a short re-check is available (strata presets recheck)")
-        elif applied.get("why_not"):
-            say(f"[strata] saved tuning '{applied['preset']['name']}' {applied['why_not']}; re-tune with strata tune auto")
-        return out
-    except Exception as e:  # noqa: BLE001
-        say(f"[strata] saved tuning could not be read ({type(e).__name__}); starting with the configuration as it is")
-        return cfg
-
-
 def sampling_defaults_from_config(cfg: dict) -> dict:
     """The run config's optional `sampling` block: defaults for the sampling fields a request leaves out, so
     a plain client gets configured sampling instead of greedy.  Supported: temperature, top_p, top_k, min_p,
@@ -571,7 +534,7 @@ def sampling_defaults_from_config(cfg: dict) -> dict:
             if not number or value != int(value) or value <= 0:
                 raise SystemExit(f"[strata] config sampling.seed={value!r}: expected a positive integer")
             out[key] = int(value)
-        elif key == "strata_tune":           # a saved tuning's per-request settings (strata_control/presets.py)
+        elif key == "strata_tune":           # engine settings that go with every request (StrataEngine.sampling_keys)
             if not isinstance(value, dict):
                 raise SystemExit(f"[strata] config sampling.strata_tune={value!r}: expected an object")
             out[key] = {k: v for k, v in value.items() if k in ("pcie_frac", "spec_min_p", "aux_cpus")}
@@ -644,7 +607,7 @@ def check_request_sampling(req) -> None:
 
 
 # the API's model name per model family (the GGUF architecture, "arch" in the config) when the config names none
-FAMILY_MODEL_NAMES = {"qwen4exp": "qwen3.8-flash-next", "qwen35moe": "qwen3.6-35b-a3b", "hy4-flash": "hy4-flash", "qwen4exp_q4_lite": "qwen4-35b-a3b"}
+FAMILY_MODEL_NAMES = {"qwen4exp": "qwen3.8-flash-next", "qwen35moe": "qwen3.6-35b-a3b", "qwen4exp_q4_lite": "qwen4-35b-a3b"}
 
 
 # The sampling each model card recommends ("Best Practices"), used when neither the request, the Chat settings nor the
@@ -657,21 +620,10 @@ MODEL_CARD_SAMPLING = {
     # Qwen3.6-35B-A3B: the general-task sets (the card's precise-coding set is temperature 0.6, presence_penalty 0)
     "qwen35moe": {"thinking": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "presence_penalty": 1.5},
                   "instruct": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "presence_penalty": 1.5}},
-    # Hy4-Flash (HY-4-Flash-200B): HuggingFace model card defaults when request/config omits sampling
-    "hy4flash": {"thinking": {"temperature": 0.9, "top_p": 1.0},
-                 "instruct": {"temperature": 0.9, "top_p": 1.0}},
-    # Ling-3.2-Air: the sampling of the engine's run mode (tools/ling32_tokenizer.py SAMPLING_DEFAULTS, P1-RESULTS.md): temperature 0.6, top_p 0.95, top_k 20, both thinking states
-    "ling32": {"thinking": {"temperature": 0.6, "top_p": 0.95, "top_k": 20},
-               "instruct": {"temperature": 0.6, "top_p": 0.95, "top_k": 20}},
 }
 # Qwen4-35B-A3B (arch qwen4exp_q4_lite; serve/qwen4_dialect.py SAMPLING_THINKING / SAMPLING_NON_THINKING): thinking 1.0 / 0.95 / 20, non-thinking 0.7 / 0.8 / 20 with presence penalty 1.5
 MODEL_CARD_SAMPLING["qwen4exp_q4_lite"] = {"thinking": {"temperature": 1.0, "top_p": 0.95, "top_k": 20},
                                            "instruct": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "presence_penalty": 1.5}}
-# Inkling-2-Mini (#7092): the model card's own sampling is the generation_config.json of thinkingmachines/Inkling-2-Mini (read 2026-11-25):
-# {"do_sample": true, "temperature": 1.0}.  The README names no other sampling value (no top_p, top_k, min_p or penalty), so only the temperature is set here and the
-# engine keeps its own top_k 64 / top_p 1.0.  Before, a request that named nothing got the engine's temperature 0 (greedy), which can loop.
-MODEL_CARD_SAMPLING.update({arch: {"thinking": {"temperature": 1.0}, "instruct": {"temperature": 1.0}}
-                            for arch in ("inkling2_loop", "inkling2", "inkling2_loop_text")})
 
 
 # The card's penalties: a greedy request must not get them (see model_card_sampling)
@@ -693,8 +645,8 @@ def request_asks_sampling(*layers) -> bool:
 
 
 # #3354: the families whose engine drafts only for a strictly greedy request, so the model card's sampling (Qwen3.6's presence_penalty 1.5)
-# switches the MTP drafts off ("drafts accepted 0 of 0").  Flash-Next (qwen4exp: Qwen3.8, Gyro) and Hy4-Flash verify the drafts of sampled
-# requests, so for them the card stays the default of a request that names no sampling (#7070: Gyro-S solved far fewer tasks when it ran greedy).
+# switches the MTP drafts off ("drafts accepted 0 of 0").  Flash-Next (qwen4exp: Qwen3.8, Gyro) verifies the drafts of sampled
+# requests, so for it the card stays the default of a request that names no sampling (#7070: Gyro-S solved far fewer tasks when it ran greedy).
 GREEDY_FOR_DRAFTS = frozenset({"qwen35moe"})
 
 
@@ -730,32 +682,6 @@ def asks_greedy(*layers) -> bool:
 def default_model_name(cfg: dict) -> str:
     """The config's "model_name", else its family's name ("arch": qwen4exp, qwen35moe), else Flash-Next's."""
     return cfg.get("model_name") or FAMILY_MODEL_NAMES.get(cfg.get("arch") or "qwen4exp", "qwen3.8-flash-next")
-
-
-def with_current_reader(cfg: dict, package: Path) -> dict:
-    """The picture reader (vision "exe", "cpu_exe") is written into the run config as an absolute path inside the engine package's folder,
-    and that folder is named after the engine version: after an engine update, or in a container made for another card, the path is gone
-    and the server would stop with "server_exited". Use the same file of the package that is installed now (the reader ships in the package)."""
-    vision = cfg.get("vision")
-    if not isinstance(vision, dict):
-        return cfg
-    fixed = dict(vision)
-    for key in ("exe", "cpu_exe"):
-        old = fixed.get(key)
-        if isinstance(old, str) and old and not engine_component.is_reference(old) and os.path.isabs(old):
-            new = package / old.replace("\\", "/").rsplit("/", 1)[-1]
-            gone = not os.path.exists(old)
-            # #4658: the old engine folder is kept after `strata update`, so the old reader still exists; one in a SIBLING engine folder
-            # (components/engine/<version>-...) is the engine's reader from before the update, and the engine in use has its own
-            older = (not gone and Path(old).parent != package and Path(old).parent.parent == package.parent
-                     and package.parent.name.lower() == "engine")
-            if (gone or older) and new.is_file():
-                print(f"[strata] the picture reader {old} " + ("is not there any more" if gone else "belongs to an older engine")
-                      + f"; using {new} from the engine package in use", flush=True)
-                fixed[key] = str(new)
-    if fixed == vision:
-        return cfg
-    return {**cfg, "vision": fixed}
 
 
 READER_NEEDS_MIB = reader_room.READER_NEEDS_MIB     # what the GPU picture reader takes from the card (1,342 MiB measured on an RTX A6000 and an R9700)
@@ -826,23 +752,6 @@ def text_only_after_reader_failure(cfg: dict, error, say=None) -> dict:
             "Turn Read pictures off in the Models page to stop this message")
     (say or _say_line)(line)
     return out
-
-
-def with_component_engine(cfg: dict) -> dict:
-    """A run config that names "component:strata-engine" gets the engine package for this PC: the path in `exe`, and
-    the package's own folder first on the library path (the GPU runtime libraries ship beside the binary)."""
-    if not engine_component.is_reference(cfg.get("exe")):
-        exe = cfg.get("exe")
-        if isinstance(exe, str) and exe and os.path.isabs(exe) and isinstance(cfg.get("vision"), dict):          # an absolute engine path: its own package's reader, never an older engine's (#5266)
-            return with_current_reader(cfg, Path(exe).parent)
-        return cfg
-    cfg = dict(cfg)
-    cfg["exe"] = _component_exe(cfg["exe"], cfg)
-    cfg["lib_dirs"] = [*engine_component.package_lib_dirs(Path(cfg["exe"]).parent), *(cfg.get("lib_dirs") or [])]
-    cfg = with_current_reader(cfg, Path(cfg["exe"]).parent)
-    if cfg.get("backend") == "hip":     # AMD: the package's own hipBLASLt tuning table for this card, when its hipBLASLt version matches
-        cfg = hipblaslt_tuning.apply(cfg, Path(cfg["exe"]).parent, say=lambda line: print(line, flush=True))
-    return cfg
 
 
 def _history_call_names(req) -> list:
@@ -925,16 +834,6 @@ def with_history_tools(tools, req) -> list:
         return [*tools, *extra] if extra else tools
     except Exception:
         return tools
-
-
-def _component_exe(reference: str, cfg: dict) -> str:
-    """The engine a run config names as "component:strata-engine". No engine for this PC is a clear notice and exit 5;
-    the server never goes looking on the internet for one (strata_control/engine_component.py)."""
-    try:
-        return engine_component.expand(reference, cfg)
-    except engine_component.EngineMissing as e:
-        print(f"[strata] {e}", file=sys.stderr, flush=True)
-        raise SystemExit(e.exit_code) from None
 
 
 def undeclared_tool_calls_setting(cfg: dict) -> str:

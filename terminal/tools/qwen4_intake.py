@@ -786,11 +786,12 @@ def _arch_of(md: dict) -> str | None:
     return a if isinstance(a, str) else None
 
 
+#: The projector types that the picture reader takes (tools/vision/own/vit_geometry.cpp supported()).
+OUR_PROJECTOR_TYPES = {"qwen3vl_merger"}
+
+
 def projector_report(f: FileInfo) -> dict:
-    try:
-        from strata_control.models import OUR_PROJECTOR_TYPES as ours
-    except Exception:  # noqa: BLE001 - the report must run from a bare tools/ copy
-        ours = {"qwen3vl_merger"}
+    ours = OUR_PROJECTOR_TYPES
     md = f.md
     pt = md.get("clip.projector_type")
     return {"file": f.name, "size": f.size, "projector_type": pt, "ours": sorted(ours), "supported": pt in ours,

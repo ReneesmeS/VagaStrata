@@ -111,30 +111,8 @@ $("api-key").oninput = () => saveApiKey();
 $("api-key").onchange = () => saveApiKey(true);
 
 let health = {model: "strata", family: null, images: false, max_context: 0};
-function thinkingForFamily(v, family = health && health.family) {
-  if (family === "hy4") {
-    if (v === "none" || v === "no_think" || v === "off") return "none";
-    if (v === "max" || v === "xhigh") return "max";
-    return "high";
-  }
-  if (family === "inkling2") return v === "max" ? "high" : (v || "low");     // the model's own levels: none (0), low (0.2), medium (0.7), high (0.9)
-  return v === "max" ? "high" : (v || "high");
-}
-function syncThinkingUI() {
-  const fam = health && health.family;
-  const isHy4 = fam === "hy4";
-  if ($("thinking-field")) $("thinking-field").hidden = false;
-  if ($("show-thinking-row")) $("show-thinking-row").hidden = false;
-  const seg = $("s-thinking");
-  if (seg) {
-    seg.classList.toggle("seg--3", isHy4);
-    for (const b of seg.children) {
-      const v = b.dataset.v;
-      if (v === "low" || v === "medium") b.hidden = isHy4;
-      else if (v === "max") b.hidden = !isHy4;
-    }
-  }
-}
+// "max" was a level of a model that this server does not run any more: an old browser's settings can still have it
+function thinkingLevel(v) { return v === "max" ? "high" : (v || "high"); }
 // the texts that depend on what this server offers: the empty chat's line and the attach button's hint
 function renderEmptyChat() {
   $("attach-btn").title = health.images ? tr("composer.attachPictures", "Attach a text file or a picture (or drop it here)")
@@ -144,10 +122,7 @@ function renderEmptyChat() {
 async function loadHealth() {
   try {
     health = await (await fetch("health")).json();
-    // Inkling-2-Mini: a page that never saved a thinking level starts at the server's own default level (low), not at the Qwen default (high)
-    if (health.family === "inkling2" && typeof settings !== "undefined" && !(store.get("sampling", {}) || {}).thinking) settings.thinking = "low";
     renderEmptyChat();
-    syncThinkingUI();
     $("tab-btn-images").hidden = !health.image_generation;
     if (location.hash === "#images" && health.image_generation) showTab("images");
     StrataExperts.init({headers, timeStr});
@@ -588,6 +563,7 @@ function renderContext(live, eng, last, on) {
   $("ctx-note").hidden = !c.queued;
 }
 function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
+  const lastDecode = last && last.output_tokens > 1 && Number.isFinite(last.decode_tok_s) ? last.decode_tok_s : null;
   // model state
   // A local turn keeps metrics on "unloaded" for the whole engine start.
   const imageNow = imageLive(live);
@@ -631,7 +607,7 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
     detail = "Load brings it back. A message does too.";
   } else if (last) {
     delete prog.dataset.tone;
-    detail = `last: ${fmt(last.output_tokens)} tokens${last.decode_tok_s ? ` at ${fmt(last.decode_tok_s, 1)} tok/s` : ""}`;
+    detail = `last: ${fmt(last.output_tokens)} tokens${lastDecode != null ? ` at ${fmt(lastDecode, 1)} tok/s` : ""}`;
   }
   $("state-label").textContent = label;
   $("state-detail").textContent = detail;
@@ -640,12 +616,14 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   // the eight cards
   // Idle: not the last request's speed (one request is noisy) but the run's average from the server's totals
   // (token-weighted, the same figure the engine's DONE lines and Prometheus report). Live stays live.
-  const avgDecode = totals && totals.decode_ms > 0 && totals.output_tokens > 0 ? totals.output_tokens / (totals.decode_ms / 1000) : null;
+  // #8545: a request's first token comes with the prefill, the decode rate is about the tokens after it: when every request gave one token (output_tokens == requests) the decode time is a few
+  // milliseconds of bookkeeping and the average would read thousands of tokens a second. Then there is no run average (and the last request is ignored the same way, lastDecode).
+  const avgDecode = totals && totals.decode_ms > 0 && totals.output_tokens > Math.max(1, totals.requests || 0) ? totals.output_tokens / (totals.decode_ms / 1000) : null;
   const readTokens = totals ? totals.prompt_tokens - (totals.reused || 0) : 0;
   const avgPrefill = totals && totals.prompt_ms > 0 && readTokens > 0 ? readTokens / (totals.prompt_ms / 1000) : null;
-  const speed = live.state === "generating" ? live.tok_s : avgDecode != null ? avgDecode : last ? last.decode_tok_s : null;
+  const speed = live.state === "generating" ? live.tok_s : avgDecode != null ? avgDecode : lastDecode;
   setMetric("speed", speed == null ? null : fmt(speed, 1), "t/s",
-            live.state === "generating" ? "Decode now" : avgDecode != null ? "Decode · run average" : last ? "Decode last request" : "Decode");
+            live.state === "generating" ? "Decode now" : avgDecode != null ? "Decode · run average" : lastDecode != null ? "Decode last request" : "Decode");
   const prefill = live.state !== "idle" ? live.prefill_tok_s_mean
                 : avgPrefill != null ? avgPrefill : last && last.prompt_ms > 0 ? Math.max(0, last.prompt_tokens - (last.reused || 0)) / (last.prompt_ms / 1000) : null;
   setMetric("prefill", prefill == null ? null : fmt(prefill), "t/s",
@@ -725,7 +703,7 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   const avg = [];
   if (totals && totals.requests) {
     const read = totals.prompt_tokens - totals.reused;
-    avg.push(["Decode avg", totals.decode_ms > 0 && totals.output_tokens ? `${fmt(totals.output_tokens / (totals.decode_ms / 1000), 1)} t/s` : "–",
+    avg.push(["Decode avg", totals.decode_ms > 0 && totals.output_tokens > Math.max(1, totals.requests || 0) ? `${fmt(totals.output_tokens / (totals.decode_ms / 1000), 1)} t/s` : "–",
               "Average answer speed since the server started: answer tokens divided by the time spent writing them. Waiting in the queue and reading the prompt are not counted."]);
     avg.push(["Prefill avg", totals.prompt_ms > 0 && read > 0 ? `${fmt(read / (totals.prompt_ms / 1000))} t/s` : "–",
               "Average prompt speed since the server started, counting only the tokens that were really read. What came from the cache is left out."]);
@@ -808,7 +786,7 @@ function renderAbout(eng, hw, st) {
     ["Context", eng.max_context ? `${fmt(eng.max_context)} tokens` : null],
     ["KV cache", kv ? `${kv}${eng.kv_resident ? `, streamed: ${fmt(eng.kv_resident)} positions per layer in VRAM, the rest in RAM` : ", all in VRAM"}` : null],
     ["Experts in VRAM", eng.expert_slots ? `${fmt(eng.expert_slots)} (${gb((eng.expert_cache_mib || 0) * 1048576)} GB)` : null],
-    // #5080: the MTP line only when the MTP is the drafter (eng.drafting, strata_control/drafting.py engine_info; an engine too old to say had only the MTP)
+    // #5080: the MTP line only when the MTP is the drafter (eng.drafting, serve/drafter.py engine_info; an engine too old to say had only the MTP)
     ["Speculation", eng.spec && (eng.drafting == null || eng.drafting === "mtp") ? `MTP drafts up to ${Math.max(0, (eng.mtp_max || eng.spec) - 1)} tokens${eng.lookup ? ", prompt lookup on" : ""}` : null],
     ["Images", eng.images ? "on" : "off"],
     ["Experimental speed projection", projectionText(eng.cvec)],
@@ -1408,11 +1386,14 @@ function releasePending() {
   if (!pending) return;
   const p = pending;
   pending = null;
+  returnToComposer(p);
+  setBusy(!!busy);
+}
+function returnToComposer(p) {
   if (!$("input").value.trim()) $("input").value = p.text;
   else $("input").value = `${p.text}\n\n${$("input").value}`;
   attachments = [...p.images, ...p.files, ...attachments];
   renderAttachments(); autosize();
-  setBusy(!!busy);
 }
 // after an answer: an interrupted one sends an interjection, a finished one sends a queued message
 function settlePending(cut, finished) {
@@ -1434,14 +1415,15 @@ async function send(payload) {
   if (panel) return;                                  // something is open above (an edit): finish it first
   if (busy) { park(p, own); return; }
   clearUndo();
-  messages.push({role: "user", text: p.text, images: p.images, files: p.files, time: Date.now()});
+  const user = {role: "user", text: p.text, images: p.images, files: p.files, time: Date.now()};
+  messages.push(user);
   if (own) {
     attachments = [];
     renderAttachments();
     $("input").value = "";
     autosize();
   }
-  return generateReply();
+  return generateReply({user});
 }
 // #5508: Stop stays a plain stop. When it left thinking but no answer, the reply offers "Answer from this thinking": one new request,
 // with thinking off, that hands the model what it worked out and asks for the answer only (history.js finishTurn).
@@ -1467,7 +1449,7 @@ async function generateReply(opts = {}) {
 
   const body = {model: health.model, messages: finishing ? finishMessages(m) : apiMessages(), stream: true,
                 reasoning_effort: finishing ? "none" : settings.thinking};
-  if (!finishing) body.reasoning_effort = thinkingForFamily(settings.thinking);
+  if (!finishing) body.reasoning_effort = thinkingLevel(settings.thinking);
   if (!(settings.temperature > 0)) {
     body.temperature = 0;
   } else if (!samplingUntouched(settings)) {
@@ -1490,6 +1472,21 @@ async function generateReply(opts = {}) {
     if (!r.ok) {
       let msg = `HTTP ${r.status}`;
       try { msg = (await r.json()).error.message || msg; } catch (e) { /* not json */ }
+      const user = opts.user;
+      if (r.status === 400 && user?.images.length && messages.at(-2) === user &&
+          typeof msg === "string" && msg.startsWith("the image could not be read")) {
+        // The rejected turn will block later requests if its picture stays in the history.
+        messages.splice(-2);
+        busy = null;
+        setBusy(false);
+        returnToComposer(user);
+        renderChat();
+        paintLive();
+        saveChat();
+        toast("error", tr("toast.requestFailed", "The request failed"),
+              tr("toast.pictureDraft", "Remove the unreadable picture from the message box, then send again."), 6000);
+        return;
+      }
       if (r.status === 401) msg = tr("toast.keyNeeded", "This server needs an API key: add it under About > Settings.") + " " + keyFrom();
       throw new Error(msg);
     }
@@ -1707,8 +1704,7 @@ function openDrawer(open) {
 const checked = (id) => $(id).getAttribute("aria-checked") === "true";
 const segValue = (id) => { const b = [...$(id).children].find((x) => x.getAttribute("aria-checked") === "true"); return b ? b.dataset.v : null; };
 function loadDrawer(s = settings) {
-  syncThinkingUI();
-  const curThink = thinkingForFamily(s.thinking);
+  const curThink = thinkingLevel(s.thinking);
   for (const b of $("s-thinking").children) b.setAttribute("aria-checked", String(b.dataset.v === curThink));
   $("s-temp").value = s.temperature; $("s-topp").value = s.top_p; $("s-topk").value = s.top_k;
   $("s-max").value = s.max; $("s-seed").value = s.seed;
@@ -1733,12 +1729,7 @@ async function loadShared() {
   $("s-share").setAttribute("aria-checked", String(sharedOn));
 }
 function sharedDefaults(s) {
-  const fam = typeof health !== "undefined" && health ? health.family : null;
-  const eff = fam === "hy4"
-    ? (s.thinking === "none" || s.thinking === "no_think" || s.thinking === "off" ? "none"
-       : (s.thinking === "max" || s.thinking === "xhigh") ? "max" : "high")
-    : (s.thinking === "max" ? "high" : s.thinking);
-  const d = {reasoning_effort: eff};
+  const d = {reasoning_effort: s.thinking === "max" ? "high" : s.thinking};
   if (!(+s.temperature > 0)) d.temperature = 0;
   else if (!samplingUntouched(s)) Object.assign(d, {temperature: +s.temperature, top_p: +s.top_p, top_k: +s.top_k});
   if (s.seed) d.seed = +s.seed;

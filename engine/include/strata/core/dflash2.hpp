@@ -37,6 +37,7 @@ class Dflash2Drafter {
 public:
     static constexpr int kRows = 8;           ///< block rows: the anchor + 7 masks
     static constexpr int kDrafts = kRows - 1;
+    static constexpr int kMaxNew = 16;        ///< the most context rows one round takes: the accepted rows of a copy window (--lookup-max-t)
     static constexpr int kRing2048 = 2048;    ///< positions the deferred-rows buffer holds
     static constexpr int kRing = 2064;        ///< K/V slots per layer: the 2048 window + slack for rows written ahead of a rejection
 
@@ -131,7 +132,8 @@ public:
     /// waits first) finds them done.  The taps must stay as they are until then.  --draft auto keeps the idle drafter current this way, overlapped with the other's draft.
     bool context_async(const float* taps_dev, int64_t n, int64_t pos0, std::string& err);
     bool context_wait(std::string& err);
-    /// One round: the new context rows (n_new in 1..8: the committed window rows, taps device [n_new][n_taps * n_embd], positions pos0 ...),
+    /// One round: the new context rows (n_new in 1..kMaxNew: the committed window rows, taps device [n_new][n_taps * n_embd], positions pos0 ...;
+    /// more than kRows only after allow_wide(): they go through context() first, then the block runs alone),
     /// then the block for `anchor` (the last committed token, at pos0 + n_new).  `drafts` / `probs` get kDrafts entries (the
     /// selector's pick and its probability).  The taps pointer must be the same device buffer on every call (graphs are captured on it).
     bool draft(const float* taps_dev, int n_new, int64_t pos0, int32_t anchor, int32_t* drafts, float* probs, std::string& err);
@@ -141,6 +143,9 @@ public:
     bool draft_launch(const float* taps_dev, int n_new, int64_t pos0, int32_t anchor, std::string& err);
     bool draft_finish(int32_t* drafts, float* probs, std::string& err);
 
+    /// Before prepare(): a round may take more than kRows context rows (copy windows longer than the block, --lookup-max-t; upstream #7999).  prepare()
+    /// then captures the block's own graph as well, while there is VRAM for it.
+    void allow_wide(bool on) { wide_ = on; }
     /// Captures the eight round graphs (n_new = 1..8) on `taps` now, so no round pays for a capture.
     bool prepare(const float* taps_dev, std::string& err);
 
@@ -242,7 +247,8 @@ private:
     float *logits_ = nullptr, *topval_ = nullptr, *hsel_ = nullptr, *out_prob_ = nullptr;
     int32_t *toptok_ = nullptr, *out_tok_ = nullptr;
     uint32_t* topscratch_ = nullptr;
-    cudaGraphExec_t exec_[kRows + 1] = {};
+    cudaGraphExec_t exec_[kRows + 1] = {};   ///< [n]: a round of n context rows and the block; [0]: the block alone (allow_wide)
+    bool wide_ = false;                      ///< allow_wide
     const float* graph_taps_ = nullptr;
     int ndraft_ = kDrafts;          ///< drafts a window can use (set_max_drafts)
     int64_t have_ctx_ = 0;

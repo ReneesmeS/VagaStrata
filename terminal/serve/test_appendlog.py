@@ -63,5 +63,36 @@ class ServerUsesIt(unittest.TestCase):
         self.assertGreaterEqual(text.count("appendlog.open_append("), 3)
 
 
+@unittest.skipUnless(os.name == "nt", "Windows share modes")
+class LockedLog(unittest.TestCase):
+    """Another program holds the log file and shares it with nobody (upstream report #12079): the start goes on."""
+
+    def test_the_log_goes_beside_the_locked_file(self):
+        import ctypes
+        from ctypes import wintypes
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CreateFileW.restype = wintypes.HANDLE
+        k.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD,
+                                  wintypes.HANDLE]
+        k.CloseHandle.argtypes = [wintypes.HANDLE]
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "engine.log")
+            held = k.CreateFileW(path, 0xC0000000, 0, None, 4, 0x80, None)      # read and write, shared with nobody
+            self.assertNotEqual(held, wintypes.HANDLE(-1).value)
+            try:
+                with appendlog.open_append(path) as log:
+                    log.write("line\n")
+                self.assertNotEqual(log.name, path)
+                self.assertEqual(open(log.name, encoding="utf-8").read(), "line\n")
+            finally:
+                k.CloseHandle(held)
+            with appendlog.open_append(path) as log:                            # free again: the file itself
+                self.assertEqual(log.name, path)
+
+    def test_a_missing_folder_is_still_an_error(self):
+        with self.assertRaises(FileNotFoundError):
+            appendlog.open_append(os.path.join(tempfile.gettempdir(), "no-such-folder-here", "engine.log"))
+
+
 if __name__ == "__main__":
     unittest.main()

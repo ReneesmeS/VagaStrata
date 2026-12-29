@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import unittest
 
-from serve.server import FAMILY_MODEL_NAMES, default_model_name
+from serve.server import FAMILY_MODEL_NAMES, clean_shared_defaults, default_model_name
 
 
 class FamilyName(unittest.TestCase):
@@ -23,7 +23,13 @@ class FamilyName(unittest.TestCase):
     def test_old_configs(self):
         self.assertEqual(default_model_name({}), "qwen3.8-flash-next")
         self.assertEqual(default_model_name({"arch": "something-else"}), "qwen3.8-flash-next")
-        self.assertEqual(set(FAMILY_MODEL_NAMES), {"qwen4exp", "qwen35moe", "hy4-flash", "qwen4exp_q4_lite"})   # hy4-flash: the Hy4-Flash GGUF engine's config names its model; qwen4exp_q4_lite: Qwen4-35B-A3B (qwen4_family.ARCH)
+        self.assertEqual(set(FAMILY_MODEL_NAMES), {"qwen4exp", "qwen35moe", "qwen4exp_q4_lite"})   # qwen4exp_q4_lite: Qwen4-35B-A3B
+
+    def test_only_qwen4_has_the_level_xhigh(self):
+        self.assertEqual(clean_shared_defaults({"reasoning_effort": "xhigh"}, qwen4=True), {"reasoning_effort": "xhigh"})
+        with self.assertRaises(ValueError):
+            clean_shared_defaults({"reasoning_effort": "xhigh"})
+        self.assertEqual(clean_shared_defaults({"reasoning_effort": "high"}), {"reasoning_effort": "high"})
 
 
 if __name__ == "__main__":

@@ -59,8 +59,8 @@ This repository does not contain upstream's history. To review and port:
 
 3. If a commit needs an earlier upstream commit, port that commit too, or adapt the change by hand.
 4. Solve the conflicts:
-   - A file that we removed (for example `docs/SETTINGS.md`, or a file in `engine/src/q4lite` or
-     `terminal/tools/image`): remove it again with `git rm`.
+   - A file that we removed (for example `docs/SETTINGS.md`, `terminal/setup.py`, or a file in `engine/src/q4lite` or
+     `terminal/strata_cli`): remove it again with `git rm`.
    - The settings register (`terminal/data/settings-register.json`): keep our version. After the port, make it again
      from our code with `python tools/settings_register.py --no-git`. Give each new entry a status: copy it from
      upstream's register. `tools/test_settings_register.py` names each entry without a status.

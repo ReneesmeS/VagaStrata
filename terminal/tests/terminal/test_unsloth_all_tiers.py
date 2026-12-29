@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import unittest
 
-import setup
 from strata_control import gpu_fit as G
 
 PRIMARY_QUANTS = ("UD-Q4_K_XL", "Q8_0", "UD-IQ4_XS", "UD-IQ3_XXS")
@@ -55,33 +54,6 @@ class DiscreteTiersAllQuants(unittest.TestCase):
                 self.assertTrue(plan["runnable"], (model, vram))
                 self.assertEqual(plan["tier"], f"discrete_{int(vram)}gb")
 
-    def test_4gb_and_6gb_unlock_cleanly_never_refuse_or_oom(self):
-        for vram in (4.0, 6.0):
-            for ram in (16.0, 32.0, 64.0):
-                for model in PRIMARY_QUANTS:
-                    plan = G.unsloth_tier_plan(model, vram_gb=vram, ram_gb=ram, ctx=32768)
-                    self.assertTrue(plan["runnable"], (vram, ram, model))
-                    self.assertFalse(plan["mtp"], f"MTP must stay off on {vram} GB to protect VRAM")
-                    self.assertEqual(plan["kv"], "int8")
-                    self.assertIsNotNone(plan["kv_resident"])
-                    if vram <= 4.5:
-                        self.assertEqual(plan["expert_cache_mode"], "zero_slot")
-                        self.assertEqual(plan["estimated_slots"], 0)
-                        self.assertIn("--expert-cache", plan["flags"])
-                        self.assertIn("--no-prefill-borrow", plan["flags"])
-                    if ram == 16.0:
-                        self.assertEqual(plan["ram_tier"], "ssd_streaming")
-                        self.assertIn("--ssd-experts", plan["flags"])
-        # setup.unsloth_small_card_plan also never returns None for 4 GB / 6 GB cards
-        for vram in (4.0, 6.0):
-            sp = setup.unsloth_small_card_plan(vram, ctx=32768, kv="int8", reserve_mib=None)
-            self.assertIsNotNone(sp, f"setup.unsloth_small_card_plan refused {vram} GB")
-            c0, k0, mtp0, slack0 = sp
-            self.assertFalse(mtp0)
-            self.assertGreaterEqual(slack0, 0.0)
-            lines = setup.unsloth_small_card_lines("UD-Q4_K_XL", vram, sp, start_ok=True)
-            self.assertTrue(any("0-slot" in ln for ln in lines))
-
     def test_heterogeneous_sizing_beats_uniform_max_blob(self):
         for model in ("UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS", "UD-Q2_K_XL", "UD-IQ1_M"):
             plan = G.unsloth_tier_plan(model, vram_gb=16.0, ram_gb=64.0, ctx=32768)
@@ -112,13 +84,6 @@ class KvInt8AndElasticResident6354(unittest.TestCase):
         p16_64 = G.unsloth_tier_plan("UD-IQ4_XS", vram_gb=16.0, ram_gb=64.0, ctx=65536)
         self.assertEqual(p16_64["kv"], "int8")
         self.assertEqual(p16_64["kv_resident"], 32768)
-
-    def test_setup_kv_streaming_wanted_works_for_unsloth_budget_models(self):
-        # 12 GB + 32 GB RAM running UD-Q4_K_XL at 32K or 64K must allow KV streaming (budget subtracts KV RAM)
-        self.assertTrue(setup.kv_streaming_wanted("UD-Q4_K_XL", 32768, "int8", 32.0, vram_gb=12.0))
-        self.assertTrue(setup.kv_streaming_wanted("UD-Q4_K_XL", 65536, "int8", 32.0, vram_gb=12.0))
-        self.assertTrue(setup.kv_streaming_wanted("Q8_0", 65536, "int8", 64.0, vram_gb=24.0))
-        self.assertFalse(setup.kv_streaming_wanted("UD-Q4_K_XL", 65536, "int8", 64.0, choice="off", vram_gb=12.0))
 
 
 class AdaptiveDefaults4870(unittest.TestCase):

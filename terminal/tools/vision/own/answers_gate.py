@@ -8,7 +8,7 @@ For each tower a fresh `serve/server.py` is started (engine + the picture reader
 in <dir>), every picture is sent with each question at temperature 0 (max --n-tokens tokens), and the server is stopped (its own process group only).
 Then the answers of the towers are compared picture by picture: how many are identical, and the differing ones are printed side by side (not
 argued away).  The box file is the one tools of the 145-vis runs use (src, exe, pack, native, ple, profile, mtp, tokenizer, mmproj, lib_dirs, gpu, port).
-Exit 0 when every answer is identical, 1 otherwise.  Standard library plus the repo's tools/strata_bench.py.
+Exit 0 when every answer is identical, 1 otherwise.  Standard library only.
 """
 import argparse
 import base64
@@ -26,6 +26,26 @@ QUESTIONS = ["What text is written in the image? Answer with the text only.",
              "List every shape in the image with its colour, from left to right. One short line each.",
              "Which colours do you see? List them, comma separated.",
              "How many separate shapes are in the picture? Answer with a number."]
+
+
+def chat(base: str, messages: list, max_tokens: int) -> dict:
+    """One streamed request without thinking -> {text, err}."""
+    body = {"model": "strata", "stream": True, "max_tokens": max_tokens, "temperature": 0, "messages": messages, "reasoning_effort": "none",
+            "chat_template_kwargs": {"enable_thinking": False}}
+    req = urllib.request.Request(base + "/v1/chat/completions", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+    text, err = [], None
+    try:
+        with urllib.request.urlopen(req, timeout=3600) as r:
+            for raw in r:
+                line = raw.decode("utf-8", "replace").strip()
+                if not line.startswith("data:") or line[5:].strip() == "[DONE]":
+                    continue
+                event = json.loads(line[5:])
+                err = str(event["error"])[:300] if event.get("error") else err
+                text += [(c.get("delta") or {}).get("content") or "" for c in event.get("choices") or []]
+    except Exception as e:                              # noqa: BLE001 - the answer is recorded with its error
+        err = repr(e)[:300]
+    return {"text": "".join(text), "err": err}
 
 
 def main():
@@ -46,10 +66,6 @@ def main():
     out = Path(a.out).resolve()
     (out / "logs").mkdir(parents=True, exist_ok=True)
     src = Path(box["src"])
-    sys.path.insert(0, str(src / "tools"))
-    sys.path.insert(0, str(src))
-    import strata_bench as SB  # noqa: E402
-
     port = a.port or int(box.get("port", 8195))
     base = "http://127.0.0.1:%d" % port
     questions = a.question or QUESTIONS
@@ -109,7 +125,7 @@ def main():
                     msgs = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:%s;base64,%s" % (mime, b64)}},
                                                           {"type": "text", "text": q}]}]
                     t1 = time.time()
-                    r = SB.chat(base, "", msgs, a.n_tokens)
+                    r = chat(base, msgs, a.n_tokens)
                     key = "%s|q%d" % (os.path.basename(img), qi)
                     answers[key] = {"text": r.get("text") or "", "err": r.get("err"), "s": round(time.time() - t1, 1)}
                     print("%s %-28s q%d (%.1f s): %r%s" % (tower, os.path.basename(img), qi, time.time() - t1, answers[key]["text"][:90],

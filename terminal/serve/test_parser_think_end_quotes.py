@@ -165,6 +165,60 @@ class ThinkEndQuotes(unittest.TestCase):
         for step in (1, 7, 100000):
             self.assertEqual(split(text, step), {"reasoning": "plan `x;`" + END + "<tool_call>", "content": ""}, step)
 
+    def test_fenced_code_block_right_after_think_end_never_swallowed_0238(self):
+        """All 4 repro cases from BUG-QWEN4-THINKING-MODE-SWITCH.md: thinking -> fenced code block must close reasoning."""
+        f3 = "`" * 3
+        code = f3 + "python\ndef f(): pass\n" + f3
+        # Case 1: stray odd backtick on prior thinking line + </think> + newline + ```python
+        self.check("Note: check `foo\n" + END + "\n" + code, "Note: check `foo\n", code)
+        # Case 2a: space before closing backtick + </think>```python
+        self.check("Use `foo `" + END + code, "Use `foo `", code)
+        # Case 2b: double-backtick inline code + </think>```python (and prose)
+        self.check("Use `` `foo` ``" + END + code, "Use `` `foo` ``", code)
+        self.check("Use `` `foo` ``" + END + "Answer.", "Use `` `foo` ``", "Answer.")
+        # Case 3: unclosed code fence in thinking + inline backtick ending in ':' + </think>```python
+        self.check(f3 + "python\n# note `a:`" + END + code, f3 + "python\n# note `a:`", code)
+        # Case 4: unclosed quote before </think> followed by ```python code fence
+        self.check('Output: "' + END + code, 'Output: "', code)
+        for text, reasoning, content in (
+            ("Note: check `foo\n" + END + "\n" + code, "Note: check `foo\n", code),
+            ("Use `foo `" + END + code, "Use `foo `", code),
+            ("Use `` `foo` ``" + END + code, "Use `` `foo` ``", code),
+            (f3 + "python\n# note `a:`" + END + code, f3 + "python\n# note `a:`", code),
+            ('Output: "' + END + code, 'Output: "', code),
+        ):
+            with self.subTest(case=text[:25]):
+                self.check_every_split(text, reasoning, content)
+
+    def test_with_tools_a_quoted_tag_before_a_code_fence_stays_a_quote(self):
+        """VagaStrata: the thinking quotes the tag, a code block and a call; the call must not run."""
+        f3, tail = "`" * 3, " and nothing else. But the user did not ask for that, so I ask first."
+        for text in ('The form is: "' + END + f3 + 'json\n{"a": 1}\n' + f3 + "\n" + self.CALL + '"' + tail,
+                     "The form is: `" + END + f3 + 'json\n{"a": 1}\n' + f3 + "\n" + self.CALL + "`" + tail,
+                     "It printed '" + END + f3 + "\nok\n" + f3 + "\n" + self.CALL + "'" + tail,
+                     "It isn't much. It printed:'" + END + f3 + "\nok\n" + f3 + "\n" + self.CALL + "'" + tail,
+                     'The page is for a 14" screen. The form is: "' + END + f3 + "\nok\n" + f3 + "\n" + self.CALL + '"' + tail,
+                     'The page is for a 14" screen. It printed:"' + END + f3 + "\nok\n" + f3 + "\n" + self.CALL + '"' + tail,
+                     'He wrote "use the\nold form" and the form is "' + END + f3 + "\nok\n" + f3 + "\n" + self.CALL + '"' + tail,
+                     "The ` key is missing. The form is `" + END + f3 + "\nok\n" + f3 + "\n" + self.CALL + "`" + tail,
+                     'He said "yes".\nThe form is: "' + END + f3 + "\n" + self.CALL + "\n" + f3 + '"' + tail,
+                     "I must not write `\n" + END + "\n" + f3 + "\nx\n" + f3 + "\n" + self.CALL + "\n`" + tail):
+            for step in (1, 2, 7, 100000):
+                for recover in (True, False):
+                    with self.subTest(text=text[:24], step=step, recover=recover):
+                        ev, _ = self.run_calls(text + END + "Shall I?", step, recover=recover)
+                        self.assertEqual([e.kind for e in ev if e.kind == "tool_call"], [])
+                        self.assertEqual("".join(e.text for e in ev if e.kind == "content"), "Shall I?")
+
+    def test_with_tools_a_code_fence_after_a_closed_quote_is_the_answer(self):
+        code = "`" * 3 + "python\ndef f(): pass\n" + "`" * 3
+        for before in ("Use `foo`", "Use `` `foo` ``", 'One "a", then "b"', 'An odd " sign.\nThen "b"'):
+            for step in (1, 2, 7, 100000):
+                with self.subTest(before=before, step=step):
+                    ev, _ = self.run_calls(before + END + code, step)
+                    self.assertEqual("".join(e.text for e in ev if e.kind == "content"), code)
+                    self.assertEqual("".join(e.text for e in ev if e.kind == "reasoning"), before)
+
 
 if __name__ == "__main__":
     unittest.main()

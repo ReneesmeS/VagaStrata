@@ -293,3 +293,59 @@ Format: number, date, decision, reason, result.
 - **Result:** docs/RUN.md has it as the main way and the draft layer as the other one. Its file is a separate download
   of 0.79 GB.
 
+## D-027 (2026-12-26): The server uses the run config as it is written
+
+- **Decision:** The server does not find, choose or tune engine options any more. The run config names the engine
+  program, the drafter and each option ([RUN.md](RUN.md)). The server adds options for other keys of the run config,
+  for example `vision` or `parallel`. It also completes two options: `--conversation-cache-mib` above 0 gets
+  `--conversation-cache-min-tokens 1024`, and `--loop-adapter` gets `--loop-cd-think-ids`. On a small card, it makes
+  the KV window in VRAM smaller for Qwen3.8-Flash-Next only. When a start with DFlash2 fails, the server starts once
+  more without a drafter. With the draft layer, it does so only when the card is short of memory.
+- **Reason:** Upstream's server looks for the engines, the drafters and the tunings of upstream's installer. This fork
+  does not use the installer, and for the run config of RUN.md this code changed nothing. Through it, the server could
+  import 147 files (82,643 lines) of the installer and the launcher. The server code for Ling 3.2, Hy4-Flash and
+  Inkling 2 could not run, because their engines are removed (decision D-002).
+- **Result:** The server uses 21 small files of `strata_control` (4,983 lines). They stay at upstream's paths, so that
+  upstream commits apply to them (decision D-018). The test `terminal/serve/test_server_reach.py` fails when a port
+  brings another file back. The rest of the installer and the launcher can go (step B2 of the
+  [roadmap](ROADMAP.md)). [NEW_MODEL.md](NEW_MODEL.md) tells how a model family comes back.
+
+## D-028 (2026-12-27): This fork has no installer and no launcher
+
+- **Decision:** We removed upstream's installer, its launcher and the Control code that the server does not use. Their
+  tests and data went too, with the tools that nothing here needs and llama.cpp's Python package for GGUF files. The
+  run config of [RUN.md](RUN.md) starts the server.
+- **What stays:** The 21 Control files of the server (decision D-027). A tool that writes a file for our engine and
+  model or reads its output, also when no script calls it. A test of a file that stays, at upstream's path (decision
+  D-018).
+- **Reason:** After decision D-027, nothing in this fork ran this code. It was 168,000 of 272,000 lines of our Python
+  code, and its tests took three quarters of the test time.
+- **Result:** The repository has 1,833 files; before, it had 2,583. To bring a file back, take it from version
+  2026.12.8 of this fork or from upstream v0.2.27.
+
+## D-029 (2026-12-28): A prompt repeats a reply as the model wrote it
+
+- **Decision:** In the turns of the assistant, the server uses what the model wrote, not the form that the template or
+  the tokenizer gives it. This holds for the tokens, the white space beside a tag, the spelling and the order of tool
+  arguments, and the thinking that a client drops. The server never changes the text of the system, the user or a tool.
+  When a client changes a reply, the changed text counts.
+- **Reason:** The state of the Gated DeltaNet layers cannot go back to a place inside a reply. One other token there
+  makes the engine read the whole reply again: 2 s on average, and up to 11 s
+  ([EXP-0033](../research/EXP-0033-replies-read-again.md)). Checkpoints inside a reply would cost memory and time in
+  each reply, and they would only make the read shorter.
+  The same holds for reading a reply: Qwen4 marks its real calls with control tokens, so these tokens decide where a call
+  begins and ends, not the text between them.
+- **Result:** `terminal/serve/held_tokens.py` keeps the tokens. `OutputParser.feed_tag` reads the calls. `WrittenCalls`
+  and `_restore_reasoning` keep the tool arguments and the thinking. Each has a switch that turns it off
+  (`STRATA_REPLY_TOKENS`, `STRATA_CALL_TAGS`, `STRATA_TOOL_ARGS_AS_WRITTEN`, `STRATA_RESTORE_REASONING`).
+
+## D-030 (2026-12-28): The run config uses the free VRAM of the card and copy windows of 12 tokens
+
+- **Decision:** The run config of [RUN.md](RUN.md) has `--vram-physical` and `--lookup-max-t 12`. In the engine, both stay
+  off by default.
+- **Reason:** The display of the test laptop is on the integrated GPU, so Windows holds back about 760 MiB of VRAM for
+  nothing. With the option, the engine writes 5.4% and reads 4.5% faster. With 18 GiB of free RAM at the start, both
+  options together give +10% and +16%. The output keeps its quality: more experts are on the GPU, and the main model
+  checks each copied token ([EXP-0034](../research/EXP-0034-engine-round-0.2.44.md)).
+- **Result:** About 400 MiB of VRAM stay free. Leave `--vram-physical` out when the card drives a display or when a game
+  runs beside the engine. The time limit of decision D-009 does not apply to these two switches any more.

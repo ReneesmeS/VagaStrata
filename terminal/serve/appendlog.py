@@ -18,10 +18,19 @@ def open_append(path, encoding: str = "utf-8"):
     """A text file open for appending whose every write, also a child's through the inherited handle, lands at the end."""
     if os.name != "nt":
         return open(path, "a", encoding=encoding)
+    path = os.fspath(path)
     try:
-        return _open_append_windows(os.fspath(path), encoding)
+        return _open_append_windows(path, encoding)
     except OSError:
+        pass
+    try:
         return open(path, "a", encoding=encoding)          # the old behaviour: never fail a start over the log's open mode
+    except PermissionError:                                # another program holds the file and shares it with nobody
+        root, ext = os.path.splitext(path)
+        other = f"{root}.{os.getpid()}{ext}"
+        stream = _open_append_windows(other, encoding)
+        print(f"[strata] another program holds the log file {path}: writing to {other}", flush=True)
+        return stream
 
 
 class _AppendLog:

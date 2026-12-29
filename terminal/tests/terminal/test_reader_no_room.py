@@ -1,22 +1,12 @@
-"""A launch onto a card another program has filled: the picture reader's out-of-memory lines are read as what they are (strata_control/reader_room.py),
-and the launch's error says so in plain words with the next step, not the last line of whatever a debugger printed.  Lane 10 (V100 box), 11-10:
-"Python Exception <class 'gdb.error'>: Couldn't get registers: No such process".
-"""
-import json
-import tempfile
+"""The picture reader on a card that another program has filled: its out-of-memory lines are read as what they are (strata_control/reader_room.py), also between
+the lines of a debugger (a V100 box: "Python Exception <class 'gdb.error'>: Couldn't get registers: No such process")."""
 import unittest
-from pathlib import Path
-from unittest import mock
 
-from strata_cli.launch import runner as R
-from strata_control import reader_room, split_engine
+from strata_control import reader_room
 
 ALLOC = "ggml_backend_cuda_buffer_type_alloc_buffer: allocating 865.48 MiB on device 0: cudaMalloc failed: out of memory"
 BUFFER = "alloc_tensor_range: failed to allocate CUDA0 buffer of size 907524736"
 ASSERT = "/data/split-pkg/llama.cpp/ggml/src/ggml-backend.cpp:188: GGML_ASSERT(buffer) failed"
-GDB = ["[New LWP 477206]", "❌️ Couldn't get registers: No such process.", "Python Exception <class 'gdb.error'>: Couldn't get registers: No such process."]
-MAC = ["WARNING: Using native backtrace. Set GGML_BACKTRACE_LLDB for more info.", "3   strata-vision   0x0000000102a4c9b8 ggml_abort + 132",
-       "4   strata-vision   0x0000000102a2f1c0 ggml_backend_alloc_ctx_tensors_from_buft + 220"]
 
 
 class Find(unittest.TestCase):
@@ -120,101 +110,6 @@ class Words(unittest.TestCase):
     def test_a_card_with_next_to_nothing_free_is_not_called_a_tenth(self):
         self.assertIn("(less than 0.1 GB are free)", reader_room.on_processor(0, None, 10))
         self.assertIn("(less than 0.1 GB are free)", reader_room.on_processor(0, None, 0))
-
-
-class LaunchSaysIt(unittest.TestCase):
-    """explain_engine_exit on the engine log a full card leaves, on every platform's version of it."""
-
-    def setUp(self):
-        self.free = [114]
-        patcher = mock.patch.object(split_engine, "probe_cards", lambda indexes=None: [split_engine.Card(0, "Tesla", 16384, 60, free_mib=self.free[0])] if self.free else [])
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
-    def log(self, lines, cfg=None):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        log = Path(folder.name) / "engine.log"
-        log.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        path = Path(folder.name) / "run.json"
-        path.write_text(json.dumps({"log": str(log), **(cfg or {})}), encoding="utf-8")
-        return path, log
-
-    def explain(self, lines, cfg=None, code=1):
-        path, log = self.log(lines, cfg)
-        text, nxt = R.explain_engine_exit({"state": "failed", "error": "server_exited", "engine_exit_code": code}, path)
-        return text, nxt, log
-
-    NEW2 = "The picture reader could not start: graphics card 0 has no room for it (it needs about 1.5 GB; 0.1 GB are free)."      # 865 MiB failed; the reader needs 1,536 in all
-    STEP = "Close the other programs that use the card and start again, or add --vision off to start without pictures."
-
-    def test_linux_with_gdb_as_seen_on_the_v100_box(self):
-        text, nxt, log = self.explain(["loading the model"] + [ALLOC, BUFFER, ASSERT] + GDB)
-        self.assertEqual(text, self.NEW2)
-        self.assertTrue(nxt.startswith(self.STEP), nxt)
-        self.assertIn(str(log), nxt)
-        self.assertNotIn("gdb", text + nxt)
-        self.assertNotIn("Exception", text + nxt)
-
-    def test_linux_without_a_debugger_the_backtrace_frames_follow(self):
-        frames = ["/opt/strata/strata-vision(ggml_abort+0xd0) [0x55d7c4a1f0d0]", "/opt/strata/strata-vision(+0x3f1a2) [0x55d7c4a3f1a2]"]
-        text, nxt, _ = self.explain([ALLOC, BUFFER, ASSERT] + frames)
-        self.assertEqual(text, self.NEW2)
-        self.assertTrue(nxt.startswith(self.STEP))
-
-    def test_macos_style_frames_and_warnings(self):
-        text, nxt, _ = self.explain([ALLOC, BUFFER, ASSERT] + MAC)
-        self.assertEqual(text, self.NEW2)
-
-    def test_windows_the_assert_is_the_last_line_and_the_exit_code_is_3(self):
-        text, nxt, _ = self.explain([ALLOC, BUFFER, ASSERT], code=3)
-        self.assertEqual(text, self.NEW2)
-        self.assertNotIn("GGML_ASSERT", text + nxt)
-
-    def test_the_free_memory_is_left_out_when_it_cannot_be_read(self):
-        self.free.clear()
-        text, _, _ = self.explain([ALLOC, BUFFER, ASSERT] + GDB)
-        self.assertEqual(text, "The picture reader could not start: graphics card 0 has no room for it (it needs about 1.5 GB).")
-
-    def test_the_card_is_the_one_in_the_config_in_the_engines_order(self):
-        text, _, _ = self.explain([ALLOC.replace("device 0", "device 1"), ASSERT], cfg={"gpu": [2, 3], "gpu_order": "as_given"})
-        self.assertIn("graphics card 3 has no room", text)
-
-    def test_a_reader_on_its_own_card_names_that_card(self):
-        text, _, _ = self.explain([ALLOC, ASSERT], cfg={"gpu": [0, 1], "vision": {"cuda_device": 1}})
-        self.assertIn("graphics card 1 has no room", text)
-
-    def test_without_a_number_it_says_the_card(self):
-        for cfg in (None, {"gpu": [2, 3], "gpu_order": "as_given"}):
-            with self.subTest(cfg=cfg):
-                text, _, _ = self.explain(["CUDA error: cudaMalloc failed: out of memory", "GGML_ASSERT failed"], cfg=cfg)
-                self.assertEqual(text, "The picture reader could not start: the graphics card has no room for it (it needs about 1.5 GB).")       # no figure in the line: the reader's known need
-
-    def test_the_need_is_the_readers_whole_need_not_the_one_allocation_that_failed(self):
-        self.free[0] = 600
-        text, _, _ = self.explain([ALLOC, BUFFER, ASSERT] + GDB)             # 865 MiB failed, 600 MiB free
-        self.assertEqual(text, "The picture reader could not start: graphics card 0 has no room for it (it needs about 1.5 GB; 0.6 GB are free).")
-
-    def test_the_need_grows_with_the_readers_image_limit(self):
-        for limit, said in ((None, "1.5 GB"), (1024, "1.5 GB"), (4096, "1.9 GB"), (16384, "3.6 GB"), (0, "3.6 GB")):
-            with self.subTest(limit=limit):
-                cfg = {"vision": {"max_tokens": limit}} if limit is not None else None
-                text, _, _ = self.explain([ALLOC, BUFFER, ASSERT], cfg=cfg)
-                self.assertIn("(it needs about " + said + ";", text)
-
-    def test_a_bigger_failed_allocation_is_the_need(self):
-        text, _, _ = self.explain([ALLOC.replace("865.48 MiB", "2600.00 MiB"), ASSERT])
-        self.assertIn("(it needs about 2.5 GB;", text)
-
-    def test_the_engines_own_out_of_memory_later_in_the_log_wins(self):
-        text, nxt, _ = self.explain([ALLOC, BUFFER, "strata serve: the GPU has too little free VRAM for the prompt path: turn images off (setup: --vision no)"])
-        self.assertIn("too little free VRAM", text)
-        self.assertEqual(nxt.split(" The engine's log")[0], R.VRAM_STOP_NEXT)
-
-    def test_other_reader_trouble_is_not_called_a_full_card(self):
-        text, nxt, _ = self.explain(["ggml_cuda_init: failed to initialize CUDA: no CUDA-capable device"])
-        self.assertNotIn("no room", text)
-        self.assertIn("The engine stopped while it was loading the model", text)
 
 
 if __name__ == "__main__":

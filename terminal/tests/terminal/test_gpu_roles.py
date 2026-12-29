@@ -123,5 +123,19 @@ class MirrorAndParse(unittest.TestCase):
         self.assertEqual(R.spill_for({0: "main", 1: "off"}, two, None, 32.0), 0.0)
 
 
+class CardsSentence(unittest.TestCase):
+    def cards(self, names):
+        return [{"index": i, "name": n, "vendor": "nvidia", "vram_gb": 16.0, "usable": True, "memory_mib": 16376, "total_mib": 16376} for i, n in enumerate(names)]
+
+    def test_two_alike_cards_are_named_once(self):
+        text = R.sentence(self.cards(["NVIDIA RTX A4000", "NVIDIA RTX A4000"]), "nvidia")
+        self.assertEqual(text.count("RTX A4000"), 1, text)
+        self.assertIn("Both cards are RTX A4000, so they are alike: one is Main and the other helps.", text)
+        self.assertNotIn("is Main: the cards are alike", text)
+
+    def test_unlike_cards_keep_their_reason(self):
+        self.assertIn("is Main:", R.sentence(self.cards(["NVIDIA RTX A4000", "NVIDIA RTX 4090"]), "nvidia"))
+
+
 if __name__ == "__main__":
     unittest.main()

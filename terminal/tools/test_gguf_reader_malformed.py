@@ -1,24 +1,20 @@
 """A malformed GGUF header is refused with a ValueError that names the file, never a KeyError, OverflowError
-or struct.error (#1919). Tensor-size support and setup compatibility policy are unchanged.
+or struct.error (#1919). A readable file keeps its values and offsets.
 Over minimal GGUF v3 files written here (no download, no model, no GPU).
 
     python -m unittest tools.test_gguf_reader_malformed
 """
 from __future__ import annotations
 
-import contextlib
-import io
 import struct
 import sys
 import tempfile
 import unittest
-from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT))
-import setup as S  # noqa: E402
 from gguf_reader import GGUFFile  # noqa: E402
 
 
@@ -94,15 +90,13 @@ class Alignment(unittest.TestCase):
 
 
 class UnknownTensorCompatibility(unittest.TestCase):
-    def test_readable_unknown_tensor_keeps_setup_policy(self):
+    def test_a_readable_unknown_tensor_type_is_no_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "future.gguf"
             raw = pad(header(2) + tensor(b"known", 8, 0, 0) + tensor(b"future", 64, 999, 32), 256)
             p.write_bytes(raw)
             g = GGUFFile(p)
             self.assertIsNone(g.tensors[1].expected_bytes())
-            self.assertTrue(S.whole_shard(p))
-            S.check_shards([p])
             self.assertEqual(p.read_bytes(), raw)
 
 
@@ -132,7 +126,6 @@ class ReaderCompatibility(unittest.TestCase):
         g = GGUFFile(self.path)
         self.assertEqual(g.metadata, expected)
         self.assertEqual((g.tensors[0].name, g.tensors[0].shape, g.tensors[0].expected_bytes()), ('w', [8], 32))
-        S.check_shards([self.path])
 
     def test_metadata_only_file_needs_no_alignment_padding(self):
         raw = header(0, gstr(b'general.name') + struct.pack('<I', 8) + gstr(b't'), 1)
@@ -141,7 +134,6 @@ class ReaderCompatibility(unittest.TestCase):
         self.assertEqual(g.metadata, {'general.name': 't'})
         self.assertEqual(g.tensors, [])
         self.assertGreater(g.data_start, len(raw))
-        S.check_shards([self.path])
         self.assertEqual(self.path.read_bytes(), raw)
 
     def test_explicit_alignment_keeps_tensor_offsets(self):
@@ -153,18 +145,12 @@ class ReaderCompatibility(unittest.TestCase):
                 self.path.write_bytes(raw + bytes(start - len(raw) + 32))
                 g = GGUFFile(self.path)
                 self.assertEqual((g.alignment, g.data_start), (alignment, start))
-                S.check_shards([self.path])
 
-    def test_setup_reports_malformed_file_without_changing_it(self):
+    def test_a_malformed_file_is_refused_and_not_changed(self):
         for raw in (header(0, gstr(b'k') + struct.pack('<I', 99), 1),
                     header(0, struct.pack('<Q', 2**63) + bytes(4), 1)):
             with self.subTest(raw=raw.hex()):
-                self.path.write_bytes(raw)
-                self.assertFalse(S.whole_shard(self.path))
-                out = io.StringIO()
-                with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
-                    S.check_shards([self.path])
-                self.assertIn(self.path.name + ' is not a whole GGUF shard', out.getvalue())
+                self.refused(raw)
                 self.assertEqual(self.path.read_bytes(), raw)
 
     def test_unsupported_array_and_impossible_dimension_count_are_named(self):

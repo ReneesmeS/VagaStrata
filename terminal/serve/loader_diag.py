@@ -101,5 +101,5 @@ def missing_note(rc, exe) -> str:
     names = missing_files(exe)
     if not names:
         return ""
-    return (f"\n  The engine is missing a file it needs ({', '.join(names)}). Reinstall the engine in Settings > Engine, "
-            f"or send us the log.")
+    return (f"\n  The engine does not find a file that it needs ({', '.join(names)}). \"lib_dirs\" in the run config names the "
+            "folders with the DLLs of the engine (docs/RUN.md).")

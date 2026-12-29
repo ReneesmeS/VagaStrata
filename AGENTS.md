@@ -36,7 +36,7 @@ Run the commands from the repository folder. The Python environment is `.venv` (
    - record each measurement in [research/](research/README.md): an experiment file and `research/data/bench.jsonl`.
 2. **Write in the style of [docs/STYLE.md](docs/STYLE.md)** (ASD-STE100): short sentences, one instruction in each
    sentence, the terms of the glossary.
-3. **Write only technical facts.** The repository can become public. Do not write personal names, user names,
+3. **Write only technical facts.** The repository is public. Do not write personal names, user names,
    e-mail addresses, home folder paths, the names of local files or text from chats. Use placeholders such as
    `<model folder>`, `<pack>` and `<run config 256K>`. Describe the run config of docs/RUN.md, not a personal setup.
 4. **Keep the paths of the upstream code that we compile** (decision D-018), so that upstream commits can be
@@ -62,10 +62,10 @@ Run the commands from the repository folder. The Python environment is `.venv` (
 11. **Protect the hardware** (decision D-012). Download a model one time and record it in `research/models.md`;
     never delete a model and download it again. Read model files in place; do not write copies. Check the free
     disk before a write of more than 1 GB, and keep 15% of the SSD free. Prefer incremental builds and the checks
-    that match the change (decision D-016); run the full Python check (about 1 hour, or 10 minutes in parallel parts
-    with `--shard`) only after a change to many Python parts (decision D-018). Keep benchmark runs short. A test must
-    not write large files: `tools/check` shows what each step wrote, and `terminal/tests/sparse.py` makes a file that
-    has only a length (on Windows, Python's `truncate()` writes every zero).
+    that match the change (decision D-016). Run the full Python check only after a change to many Python parts
+    (decision D-018); it takes about 20 minutes, or 7 minutes in parallel parts (`--shard`). Keep benchmark runs short.
+    A test must not write large files: `tools/check` shows what each step wrote, and `terminal/tests/sparse.py` makes a
+    file that has only a length (on Windows, Python's `truncate()` writes every zero).
 12. **Quality before speed** (decisions D-013 and D-014). A change that can alter the output needs a measurement
     with the yardstick (`vaga/yardstick.py`: top-1 agreement, KL, perplexity) and the agreement of the person who
     uses the machine. Evaluate the numbers with the speed gain: a KL above 0 alone is not a reason to reject.

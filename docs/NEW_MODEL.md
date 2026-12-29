@@ -40,7 +40,8 @@ Follow the steps in order. Use the first path in step 2 that fits the model.
 ### Restore a family that Phase A removed
 
 Phase A4 removed the engines, and Phase B1 removed their tools and tests. They removed whole files and moved no
-other file, so the files come back from upstream v0.2.27, our base, which has each family complete.
+other file, so the files come back from upstream v0.2.27, our base, which has each family complete. Step B2 also took
+the code for `inkling`, `hy4` and `ling32` out of the shared files of the server (decision D-027).
 
 1. Get upstream v0.2.27 one time (only the commit and its folders; git reads the files when they are needed):
 
@@ -56,11 +57,26 @@ other file, so the files come back from upstream v0.2.27, our base, which has ea
    git diff --name-only --diff-filter=D v0.2.27 HEAD -- "*ling32*"
    ```
 
+   Some files that a family needs have another name:
+   - `hy4`: `terminal/serve/hytk.py`.
+   - `ling32`: `terminal/serve/hy4_kind.py`, `terminal/tools/hy4_tokenizer.py`, and `hy4_family.py` and `hy4_fit.py` in
+     `terminal/strata_control`.
+
+   The list also has the setup files and the tests of the setup. Do not take them: this fork has no installer (decision
+   D-028). The Control files of a family (`terminal/strata_control`) import parts of the installer, for example
+   `strata_manifest.py`, `engine_component.py` and `models.py`. Do not take these either. Write the few functions that
+   the server needs into the file of the family. `terminal/serve/test_server_reach.py` names each import that is
+   missing. Add the Control files that you take to its list.
+
 3. Take these files from v0.2.27: `git checkout v0.2.27 -- <paths>`.
 4. Add back its CMake lines: `git diff v0.2.27 HEAD -- engine/CMakeLists.txt engine/cmake` shows them.
-5. Compare the family with the newest upstream release. Upstream may have changed it since. A newer upstream version
+5. For `inkling`, `hy4` and `ling32`, add back their lines in the shared files of the server: `server.py`,
+   `server_parts`, `frontend.py`, `responses.py`, `replicas.py`, `runconfig.py`, `toolformat.py` and `web`.
+   `git diff v0.2.27 HEAD -- terminal/serve` shows them. It also shows other changes: take only the lines of the
+   family.
+6. Compare the family with the newest upstream release. Upstream may have changed it since. A newer upstream version
    can need newer shared engine code than ours (decision D-018), so its port can take more work.
-6. Build, run the engine tests of that family, and measure.
+7. Build, run the engine tests of that family, and measure.
 
 ## 3. Measure and record
 

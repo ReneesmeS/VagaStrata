@@ -22,6 +22,11 @@ from unittest import mock
 import serve.server as server
 
 
+#: In a virtual environment on Windows, python.exe is a launcher: kill() and wait() end it, and the process that it started (its folder is the test's
+#: temporary folder) lives a moment longer, so the folder could not be removed.  The scripts here need no package: they run with the real program.
+PYTHON = getattr(sys, "_base_executable", None) or sys.executable
+
+
 def plain_popen(what, args, **kw):                 # the real process, without the lifeline's anchor and watcher
     kw.pop("role", None)
     return subprocess.Popen(args, **kw)
@@ -48,7 +53,7 @@ class ReadyPipe(unittest.TestCase):
         script = Path(self.tmp.name) / ("reader%d.py" % len(list(Path(self.tmp.name).glob("reader*.py"))))
         script.write_text("import os, subprocess, sys, time\n" + textwrap.dedent(body), encoding="utf-8")
         v = server.Vision.__new__(server.Vision)
-        v.spawn = ([sys.executable, "-u", str(script)], None, None)
+        v.spawn = ([PYTHON, "-u", str(script)], None, None)
         v.dir = Path(self.tmp.name)
         v.stopped, v.proc = True, None
         return v

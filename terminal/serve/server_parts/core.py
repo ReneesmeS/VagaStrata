@@ -273,16 +273,15 @@ def tool_retry_note(reason: str, names: list[str], declared: list[str], near: st
     hint = f" Did you mean `{near}`?" if near else ""
     if form == "json":
         example = f'{CALL_START}\n{{"name": "TOOL_NAME", "arguments": {{"PARAMETER_NAME": "value"}}}}\n{CALL_END}\n'
-    elif form == "inkling":
-        example = 'TOOL_NAME<|content_invoke_tool_json|>{"name": "TOOL_NAME", "args": {"PARAMETER_NAME": "value"}}<|end_message|>\n'
-    elif form == "hy4":
-        example = '<tool_calls:opensource><tool_call:opensource>TOOL_NAME<arg_key:opensource>PARAMETER_NAME</arg_key:opensource><arg_value:opensource>value</arg_value:opensource></tool_call:opensource></tool_calls:opensource>\n'
     else:
         example = f"{CALL_START}\n{FUNC_START}TOOL_NAME>\n<parameter=PARAMETER_NAME>\nvalue\n</parameter>\n{FUNC_END}\n{CALL_END}\n"
     return (f"[Strata server] Your last reply ended with a tool call that was not run: {what}.{hint} The tools you can "
             f"call are: {listed}. Write the call again in this form, with a tool from that list:\n"
             f"{example}"
             "or answer in plain text if no tool is needed.")
+
+
+_EMPTY_ENVELOPES = re.compile(r"\s*(?:<tool_call>\s*</tool_call>\s*)+")   # only empty `<tool_call></tool_call>` pairs
 
 
 class ToolMarkupHold:
@@ -345,7 +344,10 @@ class ToolMarkupHold:
         return out
 
     def release(self) -> list:
+        empty = self.calls and _EMPTY_ENVELOPES.fullmatch(self.text)
         evs, self.held, self.text, self.closed = self.held, [], "", False
+        if empty:                                       # a real call came out beside it: nothing in it to read, so not answer text
+            return []
         return [self._send(ev) for ev in evs]
 
     def drop(self) -> str:

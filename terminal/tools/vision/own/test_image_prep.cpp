@@ -24,6 +24,19 @@ static std::string base_name(const std::string& p) {
 }
 
 int main(int argc, char** argv) {
+    // --- transparency goes onto white: a 2 x 1 PNG, RGBA {0,0,0,0} (transparent, black below) and {200,100,0,128} ---
+    {
+        const uint8_t png[] = {
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x02,
+            0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0xf4, 0x22, 0x7f, 0x8a, 0x00, 0x00, 0x00, 0x0f, 0x49, 0x44, 0x41,
+            0x54, 0x78, 0xda, 0x63, 0x60, 0x00, 0x82, 0x13, 0x29, 0x0c, 0x0d, 0x00, 0x04, 0xd5, 0x01, 0xad, 0x45, 0xf9, 0x2e, 0x38,
+            0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+        };
+        ImageU8 im;
+        std::string err;
+        CHECK(image_decode(png, sizeof png, im, err));
+        CHECK(im.w == 2 && im.h == 1 && im.rgb == (std::vector<uint8_t>{255, 255, 255, 227, 177, 127}));
+    }
     // --- smart_resize self-checks (the 32-aligned sides and the pixel bounds) ---
     {
         const int align = 32, mn = 8 * 1024, mx = 4096 * 1024;
@@ -38,6 +51,29 @@ int main(int argc, char** argv) {
         CHECK(smart_resize(1024, 1024, 32, 8192, 4194304) == (Size2{1024, 1024}));
         CHECK(smart_resize(64, 48, 32, 8192, 4194304).w * smart_resize(64, 48, 32, 8192, 4194304).h >= 8192);
         CHECK(smart_resize(0, 5, 32, 8192, 4194304) == (Size2{0, 0}));
+    }
+    {
+        VitGeometry g;
+        g.patch = 16;
+        g.merge = 2;
+        CHECK(prepared_size(672, 336, g, 0, 768) == (Size2{672, 352}));
+        g.qwen4_resize = true;
+        CHECK(prepared_size(672, 336, g, 0, 768) == (Size2{672, 320}));
+        CHECK(prepared_size(336, 672, g, 0, 768) == (Size2{320, 672}));
+        CHECK(prepared_size(368, 672, g, 0, 768) == (Size2{384, 672}));
+        CHECK(prepared_size(1120, 576, g, 0, 768) == (Size2{1120, 576}));
+        CHECK(prepared_size(672, 337, g, 0, 768) == (Size2{672, 352}));
+        CHECK(prepared_size(672, 335, g, 0, 768) == (Size2{672, 320}));
+        const auto bounded = prepared_size(4096, 2048, g, 0, 768);
+        CHECK(bounded.w * bounded.h <= 768 * 1024);
+        ImageU8 white, dst;
+        white.w = 672;
+        white.h = 336;
+        white.rgb.assign(672 * 336 * 3, 255);
+        PreparedImage prep;
+        std::string err;
+        CHECK(prepare_image(white, g, 0, 768, prep, err, &dst));
+        CHECK(dst.rgb == std::vector<uint8_t>(672 * 320 * 3, 255));
     }
     if (argc < 6) {
         std::printf(g_fail ? "own_prep_check: %d FAILED\n" : "own_prep_check: self-checks ok\n", g_fail);

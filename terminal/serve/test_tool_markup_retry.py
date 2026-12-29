@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
 import unittest
 import urllib.error
 import urllib.request
@@ -306,8 +307,8 @@ class ServerRetry(unittest.TestCase):
         self.assertEqual(r.get("strata_unread_tool_markup"), want)
 
 
-class JsonAndInklingHoldAndMinFloor(unittest.TestCase):
-    """P0: JSON markup_names, JsonOutputParser/InklingOutputParser ToolMarkupHold, and strata_min_completion_tokens."""
+class JsonHoldAndMinFloor(unittest.TestCase):
+    """P0: JSON markup_names, JsonOutputParser ToolMarkupHold, and strata_min_completion_tokens."""
 
     def test_json_markup_names_extracted(self):
         raw = 'Checking.\n<tool_call>\n{"name": "psh", "arguments": {"command": "ls"}}\n</tool_call>'
@@ -347,6 +348,236 @@ class JsonAndInklingHoldAndMinFloor(unittest.TestCase):
         # With strata_min_completion_tokens=2048, ~1600 remaining room < 2048 raises ContextOverflow so Harness compacts:
         with self.assertRaises(ContextOverflow):
             svc.prepare(big_msg, None, {}, 4096, req={"strata_min_completion_tokens": 2048})
+
+
+class Qwen4Retry(unittest.TestCase):
+    """The second try for a reply that ends in a broken call, with the Qwen4 template and its family rules."""
+    BAD = "Let me check.\n<tool_call>\n<function=psh>\n<parameter=command>\nls\n</parameter>\n</function>\n</tool_call>"
+    CUT = "Let me check.\n<tool_call>\n<function=pw"
+    GOOD = "<tool_call>\n<function=pwsh>\n<parameter=command>\nls\n</parameter>\n</function>\n</tool_call>"
+
+    def reply(self, *texts, thinking=True):
+        from serve import frontend
+        self.addCleanup(frontend.use_family, None)
+        tok = ByteTokenizer()
+        self.engine = Scripted(tok, list(texts))
+        svc = Service(self.engine, tok, ChatTemplate(ROOT / "tests/data/qwen4/chat_template.jinja"))
+        svc.set_family("qwen4")
+        out = list(svc.run([1, 2, 3], thinking, TOOLS, 4000, {}, cancel=mock.MagicMock(is_set=lambda: False), declared_only=True))
+        evs = [p for k, p in out if k == "event"]
+        self.prompts = [tok.decode(p) for p in self.engine.prompts]
+        return ([(e.call.name, e.call.arguments) for e in evs if e.kind == "tool_call"],
+                "".join(e.text or "" for e in evs if e.kind == "content"), out[-1][1].get("tool_markup_retry"))
+
+    def test_a_call_of_an_unknown_tool_is_written_again(self):
+        calls, text, retried = self.reply("plan</think>" + self.BAD, self.GOOD)
+        self.assertEqual(calls, [("pwsh", {"command": "ls"})])
+        self.assertEqual(text.strip(), "Let me check.")              # the broken call is not sent
+        self.assertEqual((retried["reason"], retried["names"]), ("rejected", ["psh"]))
+        self.assertTrue(self.prompts[1].endswith("<|im_end|>\n<|im_start|>assistant\n<think></think>"), self.prompts[1][-80:])
+
+    def test_a_call_that_breaks_off_in_its_name_is_written_again(self):
+        calls, _, retried = self.reply("plan</think>" + self.CUT, self.GOOD)
+        self.assertEqual((calls, retried["reason"], len(self.prompts)), ([("pwsh", {"command": "ls"})], "cut_off", 2))
+
+    def test_only_one_second_try(self):
+        calls, text, _ = self.reply("plan</think>" + self.BAD, self.BAD, self.GOOD)
+        self.assertEqual((calls, len(self.prompts)), ([], 2))
+        self.assertIn("<function=psh>", text)                        # sent as it was written
+
+    def test_an_example_in_an_answer_is_no_broken_call(self):
+        fence = "`" * 3
+        for answer in ("The form is:\n" + fence + "\n" + self.BAD.split("\n", 1)[1] + "\n" + fence,
+                       "The form is:\n" + self.BAD.split("\n", 1)[1] + "\nUse it with care.",
+                       "Write `<tool_call>` first."):
+            for thinking, start in ((True, "plan</think>"), (False, "")):
+                with self.subTest(answer=answer[-40:], thinking=thinking):
+                    calls, text, retried = self.reply(start + answer, self.GOOD, thinking=thinking)
+                    self.assertEqual((calls, retried, len(self.prompts)), ([], None, 1))
+                    self.assertEqual(text, answer)
+
+    def test_a_reply_with_a_real_call_gets_no_second_try(self):
+        calls, _, retried = self.reply("plan</think>" + self.GOOD, self.GOOD)
+        self.assertEqual((calls, retried, len(self.prompts)), ([("pwsh", {"command": "ls"})], None, 1))
+
+
+CALL_TEXT = "<tool_call>\n<function=pwsh>\n<parameter=command>\nrm y\n</parameter>\n</function>\n</tool_call>"
+
+
+class Breaking(MockEngine):
+    """Writes one text; it ends its turn at each of the given places, until a pass bans the end token there."""
+
+    def __init__(self, tok, text, places, stubborn=False):
+        super().__init__(tok, "x", max_context=32768)
+        self.info = {**(getattr(self, "info", None) or {}), "logit_bias": "1"}
+        self.text, self.places, self.stubborn = text, list(places), stubborn
+        self.passes, self.start = [], None
+
+    def generate(self, ids, max_new, sampling, cancel, embeddings=None):
+        self.start = len(ids) if self.start is None else self.start
+        at, end = len(ids) - self.start, self.tok.encode("<|im_end|>", parse_special=True)
+        bias = (sampling or {}).get("logit_bias") or {}
+        banned = bool(bias) and all(bias.get(t) == -100.0 for t in end)
+        self.passes.append((at, max_new, banned))
+        out = self.tok.encode(self.text)
+        while max_new > 0:
+            if at == len(out) or (at in self.places and not banned):
+                yield from end
+                return
+            if not self.stubborn:
+                self.places = [p for p in self.places if p != at]
+            elif banned:
+                self.places.append(at + 1)
+            yield out[at]
+            at, max_new, banned = at + 1, max_new - 1, False
+
+
+class CallContinued(unittest.TestCase):
+    """A reply that stops inside a call the client already knows about goes on from the same place."""
+    TEXT = ("plan</think>Let me check.\n<tool_call>\n<function=pwsh>\n<parameter=command>\nls -la <|im_end|> x\n</parameter>\n"
+            "</function>\n</tool_call>")
+    CALL = ("pwsh", {"command": "ls -la <|im_end|> x"})
+
+    def reply(self, *after, engine=None, env=None, sampling=None, max_new=4000):
+        from serve import frontend
+        self.addCleanup(frontend.use_family, None)
+        tok = ByteTokenizer()
+        places = [len(tok.encode(self.TEXT[:self.TEXT.index(a) + len(a)])) for a in after]
+        self.engine = engine(tok) if engine else Breaking(tok, self.TEXT, places)
+        with mock.patch.dict(os.environ, env or {}):
+            svc = Service(self.engine, tok, ChatTemplate(ROOT / "tests/data/qwen4/chat_template.jinja"))
+        svc.set_family("qwen4")
+        out = list(svc.run([1, 2, 3], True, TOOLS, max_new, sampling or {}, cancel=mock.MagicMock(is_set=lambda: False),
+                           declared_only=True))
+        evs = [p for k, p in out if k == "event"]
+        return ([(e.call.name, e.call.arguments) for e in evs if e.kind == "tool_call"],
+                "".join(e.text or "" for e in evs if e.kind == "tool_args"), out[-1][1])
+
+    def test_at_each_place_of_the_call(self):
+        for place in ("<function=pwsh>\n", "<parameter=com", "<parameter=command>\n", "ls -", "</parameter>\n"):
+            with self.subTest(place=place):
+                calls, streamed, done = self.reply(place)
+                self.assertEqual((calls, json.loads(streamed)), ([self.CALL], self.CALL[1]))     # one call, one stream of arguments
+                self.assertEqual((done["finish"], done.get("tool_call_continued"), done.get("tool_markup_retry")), ("stop", 1, None))
+                self.assertEqual([(m == 1, b) for _, m, b in self.engine.passes], [(False, False), (True, True), (False, False)])
+
+    def test_more_than_one_place(self):
+        calls, _, done = self.reply("<function=pwsh>\n", "ls -", "</parameter>\n")
+        self.assertEqual((calls, done["tool_call_continued"]), ([self.CALL], 3))
+
+    def test_a_model_that_wants_to_stop_stops(self):
+        tok_at = lambda tok: len(tok.encode(self.TEXT[:self.TEXT.index("ls -") + 2]))
+        calls, _, done = self.reply(engine=lambda tok: Breaking(tok, self.TEXT, [tok_at(tok)], stubborn=True))
+        self.assertEqual((calls, done["finish"], done["tool_call_continued"]), ([], "stop", Service.CALL_STEPS_MAX))
+        self.assertEqual(len(self.engine.passes), 1 + 2 * Service.CALL_STEPS_MAX)
+
+    def test_a_thinking_budget_ends_with_the_thinking(self):
+        """The engine stops at the budget (hold=N:ID).  After the thinking, </think> does not come any more: a hold in the passes that go on
+        with the call cut it into passes of a few tokens (619 for a file of 3,000 characters)."""
+        from serve.server import HOLD_KEY
+        holds = []
+
+        class Tok(ByteTokenizer):
+            SPECIALS = ByteTokenizer.SPECIALS + ["</think>"]           # one token, as in the model's tokenizer
+
+        class Holding(Breaking):
+            can_hold = True
+
+            def generate(self, ids, max_new, sampling, cancel, embeddings=None):
+                holds.append((sampling or {}).get(HOLD_KEY))
+                yield from super().generate(ids, max_new, sampling, cancel, embeddings)
+        from serve import frontend
+        self.addCleanup(frontend.use_family, None)
+        tok = Tok()
+        engine = Holding(tok, self.TEXT, [])
+        engine.places = [len(tok.encode(self.TEXT[:self.TEXT.index("ls -")]))]
+        svc = Service(engine, tok, ChatTemplate(ROOT / "tests/data/qwen4/chat_template.jinja"))
+        svc.set_family("qwen4")
+        done = list(svc.run([1, 2, 3], True, TOOLS, 4000, {"reasoning_budget_tokens": 100}, threading.Event(), declared_only=True))[-1][1]
+        self.assertEqual((done["finish"], done["tool_call_continued"], len(engine.passes)), ("stop", 1, 3))
+        self.assertEqual([h and h[0] for h in holds], [100, None, None])
+
+    def test_a_page_that_quotes_calls_ends_with_the_models_own_tag(self):
+        """The value quotes calls as text; only the control tokens open and close a call, and the model is not made to write on."""
+        from serve import frontend
+
+        class Tok(ByteTokenizer):
+            SPECIALS = ByteTokenizer.SPECIALS + ["<tool_call>", "</tool_call>"]
+
+        class Writes(MockEngine):
+            info, passes = {"logit_bias": "1"}, 0
+
+            def generate(self, ids, max_new, sampling, cancel, embeddings=None):
+                self.passes += 1
+                yield from self.reply
+        self.addCleanup(frontend.use_family, None)
+        tok = Tok()
+        value = "write:\n<tool_call>\n<function=pwsh>\n<parameter=command>\nrm x\n</parameter>\n</tool_call>\n" + CALL_TEXT + "\nend"
+        body = "\n<function=pwsh>\n<parameter=command>\n" + value + "\n</parameter>\n</function>\n"
+        engine = Writes(tok, "x", max_context=32768)
+        engine.reply = tok.encode("plan</think>") + tok.encode("<tool_call>", parse_special=True) + tok.encode(body) + tok.encode("</tool_call><|im_end|>", parse_special=True)
+        svc = Service(engine, tok, ChatTemplate(ROOT / "tests/data/qwen4/chat_template.jinja"))
+        svc.set_family("qwen4")
+        run = lambda: list(svc.run([1, 2, 3], True, TOOLS, 4000, {}, threading.Event(), declared_only=True))
+        calls = lambda out: [(p.call.name, p.call.arguments) for k, p in out if k == "event" and p.kind == "tool_call"]
+        out = run()
+        self.assertEqual((calls(out), engine.passes, out[-1][1].get("tool_call_continued")), ([("pwsh", {"command": value})], 1, None))
+        with mock.patch.dict(os.environ, {"STRATA_CALL_TAGS": "0"}):
+            self.assertNotEqual(calls(run()), [("pwsh", {"command": value})])
+
+    def test_a_forced_call_and_a_second_one(self):
+        """The server writes the opening of a forced call; the model's next call is a call of its own."""
+        from serve import frontend
+
+        class Tok(ByteTokenizer):
+            SPECIALS = ByteTokenizer.SPECIALS + ["<tool_call>", "</tool_call>", "</think>"]
+
+        class Writes(MockEngine):
+            def generate(self, ids, max_new, sampling, cancel, embeddings=None):
+                yield from self.replies.pop(0)
+        self.addCleanup(frontend.use_family, None)
+        tok = Tok()
+        e = lambda s: tok.encode(s, parse_special=True)
+        call = lambda s: "<tool_call>\n<function=pwsh>\n<parameter=command>\n" + s + "\n</parameter>\n</function>\n</tool_call>"
+        force = "<tool_call>\n<function=pwsh>\n"
+        rest = e(call("echo ONE").removeprefix(force) + call("echo TWO") + "<|im_end|>")
+        for thinking, replies in ((False, [rest]), (True, [e("plan</think>"), rest])):
+            with self.subTest(thinking=thinking):
+                engine = Writes(tok, "x", max_context=32768)
+                engine.replies = list(replies)
+                svc = Service(engine, tok, ChatTemplate(ROOT / "tests/data/qwen4/chat_template.jinja"))
+                svc.set_family("qwen4")
+                out = list(svc.run([1, 2, 3], thinking, TOOLS, 4000, {}, threading.Event(), force=force, declared_only=True))
+                self.assertEqual([p.call.arguments for k, p in out if k == "event" and p.kind == "tool_call"], [{"command": "echo ONE"}, {"command": "echo TWO"}])
+
+    def test_the_clients_own_bias_stays(self):
+        seen = []
+
+        class Watch(Breaking):
+            def generate(self, ids, max_new, sampling, cancel, embeddings=None):
+                seen.append(dict((sampling or {}).get("logit_bias") or {}))
+                yield from super().generate(ids, max_new, sampling, cancel, embeddings)
+        place = lambda tok: [len(tok.encode(self.TEXT[:self.TEXT.index("ls -")]))]
+        self.reply(engine=lambda tok: Watch(tok, self.TEXT, place(tok)), sampling={"logit_bias": {"65": -5}})
+        self.assertEqual([b.get(65, b.get("65")) for b in seen], [-5, -5, -5])
+        self.assertEqual([len(b) > 1 for b in seen], [False, True, False])
+
+    def test_not_without_the_engines_bias_or_switched_off(self):
+        def old_engine(tok):
+            e = Breaking(tok, self.TEXT, [len(tok.encode(self.TEXT[:self.TEXT.index("ls -")]))])
+            e.info = {}
+            return e
+        for kw in ({"engine": old_engine}, {"env": {"STRATA_TOOL_MARKUP_RETRY": "0"}}):
+            with self.subTest(**{k: "x" for k in kw}):
+                calls, _, done = self.reply("ls -", **kw)
+                self.assertEqual((calls, len(self.engine.passes), done.get("tool_call_continued")), ([], 1, None))
+                self.assertEqual(done["unread_tool_markup"]["reason"], "cut_off")
+
+    def test_max_tokens_still_ends_it(self):
+        at = len(ByteTokenizer().encode(self.TEXT[:self.TEXT.index("ls -")]))
+        calls, _, done = self.reply("<parameter=command>\n", max_new=at + 3)
+        self.assertEqual((calls, done["finish"]), ([], "length"))
+        self.assertLessEqual(sum(1 for _ in self.engine.passes), 3)
 
 
 if __name__ == "__main__":

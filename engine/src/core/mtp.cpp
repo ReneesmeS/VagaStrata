@@ -383,7 +383,7 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
     // ---- the index and the dense weights
     if (shared == nullptr) {
         std::ifstream idx(rt_dir + "/dense.txt");
-        if (!idx) { err = "mtp: cannot open " + rt_dir + "/dense.txt (run tools/mtp_rt.py)"; return false; }
+        if (!idx) { err = "mtp: cannot open " + rt_dir + "/dense.txt (run terminal/tools/mtp_rt_q4.py)"; return false; }
         std::string line;
         while (std::getline(idx, line)) {
             if (line.empty()) continue;
@@ -889,16 +889,14 @@ void draft_head_hint(int64_t n_tokens, int64_t row_bytes) {
     std::string opts;
     for (const Subset& s : smaller)
         if (s.tokens < n_tokens) {
-            char b[160];
-            std::snprintf(b, sizeof(b), "%s--draft-vocab %s (%s, ~%.0f MiB)", opts.empty() ? "" : " or ", s.name,
+            char b[224];
+            std::snprintf(b, sizeof(b), "%s--mtp-draft-vocab terminal/data/draft_vocab_%s.bin (%s, ~%.0f MiB)", opts.empty() ? "" : " or ", s.name,
                           s.what, mib(s.tokens));
             opts += b;
         }
     if (!opts.empty())
-        std::fprintf(stderr, "strata mtp: hint: a smaller draft vocabulary needs less VRAM: %s. Start once with it - "
-                             "START-HERE.bat --draft-vocab en (Windows) or ./setup.sh --draft-vocab en - and the model "
-                             "keeps it (\"draft_vocab\" in its strata-*.json config); or a smaller --context in "
-                             "setup.\n",
+        std::fprintf(stderr, "strata mtp: hint: a smaller draft vocabulary needs less VRAM: %s; or a smaller "
+                             "--max-context.\n",
                      opts.c_str());
     else
         std::fprintf(stderr, "strata mtp: hint: this is already the smallest shipped draft vocabulary: a smaller "

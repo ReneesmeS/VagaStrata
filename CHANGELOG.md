@@ -6,6 +6,210 @@ Each version names its upstream base and the upstream commits that it ports (dec
 
 ## [Unreleased]
 
+## [2026.12.9] - 2026-12-28
+
+Upstream base: v0.2.27 (117c554a8) with the ports of the earlier versions. New ports in the engine: `e08288313`,
+`1080bd06f`, `5eedc4a7a` (in part), `1a8001cf7`, `7904b010e`, `2e2190a2e`, `162e5e90c`, `d6712de45`, and the pull
+requests #10371 and #7999. New ports in the server and the picture reader: `046799b28` (in part), `765a276b2`,
+`71ccbcd01`, `497e8ae9c`, `8f301fa62`, `b8aeaff3d`, `50c9dc11c`, `2ab986f25`, `dac61886c`, `c1fb2a037`, `3da252681`,
+`f9fe657af`, parts of v0.2.37, and the pull requests #11177, #10915, #12025, #11850 and #12050.
+
+This version has no installer and no launcher: you write the run config by hand (docs/RUN.md). The server reads the tool
+calls of Qwen4 by its control tokens: 44 of 44 recorded replies with a call are right; before, 34 were. A follow-up
+request repeats the tokens that the model wrote, so the engine reads the last reply again less often (in 2 of 136 cases;
+before, in 68). With 18 GiB of free RAM at the start, the two new options of the run config write 10% and read 16%
+faster (EXP-0034). Build both programs again: `vaga\build.cmd` and `vaga\build_vision.cmd`.
+
+### Added
+
+- `vaga/upstream_digest.py` lists upstream changes of the Control files that the server uses. It leaves out commits that
+  change only files that we removed.
+- A test that the server reaches only 21 files of upstream's Control code (`terminal/serve/test_server_reach.py`,
+  decision D-027). A port of an upstream commit could bring back an import of the installer.
+- `--vram-physical` (Windows, off by default) sizes the expert cache from the free memory of the graphics card itself,
+  not from the budget that Windows gives to the process. On the test laptop the difference is about 760 MiB. Use it only
+  when the card drives no display (upstream #10371, salihyesil59). It wrote 5.4% and read
+  4.5% faster (EXP-0034).
+- `--lookup-max-t 12` or `16` works with the DFlash2 drafter: a copy window can be longer than the 8 rows of the drafter
+  (upstream #7999, RubenTorney). It is off by default: without the option, a copy window has at most 8 tokens with
+  DFlash2, as before. With 12, edits of files are
+  about 5% faster (EXP-0034). `--draft-cap` limits only the windows of the drafter now, not the copy windows.
+- `notices/BASALT-MIT.txt`: the license notice of Basalt. The shorter decode of the IQ4_XS rows (below) comes from it.
+
+### Changed
+
+- The run config of docs/RUN.md has `--vram-physical` and `--lookup-max-t 12` (decision D-030).
+- The settings register (`terminal/data/settings-register.json`) names the engine switches that our server sets. Before,
+  it named those of upstream's installer.
+- The server makes the record of `GET /v1/telemetry` itself (`terminal/serve/telemetry_snapshot.py`). Before, it called
+  a function of the launcher. The record is the same.
+- The server finds the folder of the draft cost tables itself (run config key `"draft_costs": true`). The folder is
+  the same.
+- The drafter's options in the run config are used as they are written (`terminal/serve/drafter.py`). Before, the
+  server went through upstream's automatic choice of a drafter (`strata_control/drafting.py`), which looks at the
+  graphics card and at the drafters of the installer. The run config of docs/RUN.md starts with the same options as
+  before. `"drafting": "off"` still starts without the drafter.
+- When a start with DFlash2 ends before the engine is ready, the server starts once more without a drafter, as before.
+  The message now says so. Before, it said that the draft layer starts. `/metrics` gives the reason in
+  `drafting_note`, also after the server unloaded the engine and loaded it again.
+- A run config can set `"reasoning_effort": "xhigh"`, the highest thinking level of Qwen4. Before, the server refused
+  it, because it knew the model only by the name of upstream's engine program.
+- The price of a window size that only text copies use is measured again after 16 rounds, not after 300. The first
+  rounds of a size are its slowest, and they kept it out for half of a long file (upstream #11211, router0mail). With
+  DFlash2 it needs `--lookup-max-t`.
+- The messages of the engine name the tools and options of this fork. Some named upstream's setup or a tool that is
+  removed.
+- A verify window waits only for the n-gram rows of its own tokens. Before, the server asked for the rows of all seven
+  drafts of DFlash2 and waited for all of them, also when `--draft-conf` let only two into the window. The rows of the
+  last token are asked for before the drafter runs. The output does not change.
+- The CPU rows of IQ4_XS experts decode the weights with fewer steps when an expert has two or more tokens: 1 to 5% less
+  time for these rows on one P-core, with the same output bits (Basalt #2526, larryllr).
+- The code of a prompt kernel for Volta GPUs is compiled only for these GPUs (upstream `162e5e90c`). It never ran on
+  another GPU.
+- The documents have the state of this version. The README has the speeds of the run config with its two new options.
+  docs/BENCHMARK.md tells how two setups write the same words. docs/RUN.md names the run config key `reasoning_effort`.
+
+### Removed
+
+- Upstream's installer (`terminal/setup.py`), its launcher (`terminal/strata_cli`, `terminal/bin`, the `strata`
+  commands) and the Control code that the server does not use, with their tests. 21 files of `terminal/strata_control`
+  stay. This fork starts the server with a run config (docs/RUN.md).
+- The tools that nothing here needs: upstream's benchmark and MCP server, the downloads, the tokenizers of removed
+  models, the packer of NVFP4 files and the converters of `.strata` files. Also the tools for upstream's own pack format
+  (`strata_pack.py`, `pack_index.py`, `pack_layer.py`) and `mtp_rt.py`. This fork makes its files with `iq_pack.py` and
+  `mtp_rt_q4.py` (docs/RUN.md).
+- The Python packages that only the installer used: `pyyaml`, `tqdm`, `requests`, `zstandard` and what they need, and
+  `textual`.
+- llama.cpp's Python package for GGUF files (`engine/third_party/strata-gguf-py`). Only removed tools used it. The tests
+  of our own GGUF reader and writer compare them with recorded checksums of its results. These cover the type table and
+  whole files too now. `STRATA_GGUF_PY=<folder>` runs the direct comparison.
+- The step `snapshot` of `tools/check`. It recorded what the launcher would start.
+- The data of the installer: expert profiles for other models, lists of downloads, and the prompts of upstream's
+  benchmark. `make_profile.py` has no base profile without `--base`, and it needs `--out`.
+- The advice to run the setup, the launcher or the app in the messages of the server. They name the run config now.
+  The texts of picture generation still name the setup.
+- The run config keys `dflash2`, `draft_model`, `draft_tap` and `draft_vocab`, and the values `auto`, `mtp` and
+  `dflash2` of `drafting`. They were for the automatic choice of a drafter. The server says at the start that it does
+  not use them. Write the drafter's options in `args` (docs/RUN.md). Before, `"drafting": "dflash2"` also turned off
+  the second start without a drafter.
+- The server does not take the lock of upstream's updater and calibration tool any more (`strata_control/runtime.py`).
+  This fork does not use these two programs.
+- Saved tunings: the server does not look for the saved settings of upstream's tuner any more
+  (`strata_control/presets.py`). The run config is used as it is written.
+- The server does not work out the size of the conversation cache from the RAM any more
+  (`strata_control/conversation_cache_size.py`). It did so only on a computer with more than 32 GB. Without
+  `--conversation-cache-mib`, the engine uses its own default (at most 8 GiB).
+- The hipBLASLt tuning tables for AMD cards (`strata_control/hipblaslt_tuning.py`) in the server.
+- The start options for upstream's own Qwen4 files and its engine program `strata-q4-lite`
+  (`terminal/serve/qwen4_kind.py` with `strata_control/qwen4_family.py`). Their run config keys are `qwen4_mtp`,
+  `qwen4_mtp_mode`, `qwen4_mtp_spec`, `qwen4_loop`, `effort` and `thinking`. The run config of docs/RUN.md never used
+  them.
+- The server code for the models Ling 3.2, Hy4-Flash and Inkling 2: `ling32_kind.py`, `hy4_kind.py`, `inkling_kind.py`,
+  their dialects, their output parsers and their tests. Their parts of other files are gone too: the pictures of
+  Hy4-Flash, the raw `/completion` route, their settings, the `disk_*` fields of `conversation_cache` in `/metrics`, and
+  the hidden level "Max" of the web page. This fork does not have their engines (decision D-002). To bring one back, see
+  docs/NEW_MODEL.md.
+- The names of upstream's program packages in a run config (`"exe": "component:..."`,
+  `strata_control/engine_component.py`), for the engine and for the picture reader. Write the paths of the programs, as
+  in docs/RUN.md. The server refuses the other form at the start and says what to write.
+- The server does not look for another picture reader any more. Before, it took the reader beside the engine when the
+  one in the run config was missing or came from an older engine package.
+- The warning for a Qwen3.6 start whose context does not fit the graphics card (`strata_control/own_path_fit.py`). This
+  fork does not have the engine of Qwen3.6 (decision D-002).
+- The launcher options of Ling 3.2 and of upstream's own Qwen4 files in the settings register (48 entries,
+  `terminal/data/settings-register.json`).
+
+### Fixed
+
+- Tests that failed on Windows each time or now and then. They did not wait for the end of a second process or of a
+  thread: `test_server_script_mode.py`, `test_exit_with_parent.py`, `test_vision_cpu_fallback.py`,
+  `test_vision_ready_pipe.py`, and `AmdTelemetry` in `test_server.py`.
+- `tools/check`: a test file that cannot be loaded counts as one failure, and the other files of the step run. Before,
+  one such file stopped the whole step.
+- A number in `args` of the run config (`"--spec", 8`) reaches the engine as text. Before, a start with DFlash2 and a
+  number in the list ended with a `TypeError`.
+- `"effort_position": "end"` has no effect for Qwen4, and one line says so. The template of Qwen4 writes the thinking
+  level at the top of the prompt. Before, the server said that it writes the level at the end, and a `strata_prefix`
+  covered too few tokens.
+- With Qwen4, a reply that ends in a tool call that cannot run is written again one time. The name of the tool is
+  unknown, the call breaks off inside the name, or the parser cannot read it. Before, only the older Qwen models had
+  this second try, and the client got the text of the call (upstream v0.2.37). `STRATA_TOOL_MARKUP_RETRY=0` turns it
+  off.
+- A tool call that comes back in the history is rendered as the model wrote it: the spelling of each value (`True`,
+  `1.50`) and the order of the arguments. Before, a small difference made the engine read the whole last reply again
+  (upstream #9857, celvin; EXP-0033). `STRATA_TOOL_ARGS_AS_WRITTEN=0` turns
+  it off.
+- An answer that a client sends back without its thinking gets the thinking that the server wrote for it. The template
+  of Qwen4 keeps the thinking of earlier turns, so without it the engine read the whole last reply again (upstream
+  #10018, kelvincht). The server finds it by the whole conversation before it, so two equal answers do not mix (upstream
+  #11314). When the prompt fills 85% of the context, the thinking is left out, and the prompt is the one that the client
+  sent. The token count of the Anthropic API counts it too. `STRATA_RESTORE_REASONING=0` turns it off.
+- With Qwen4, the server closes the thinking as the template writes it, without line breaks around `</think>`: when a
+  thinking budget is spent, before a forced tool call, and with `reasoning_close_retry`. Before, the next turn read the
+  whole reply again (upstream #8562, macek-systemart).
+- An answer that starts with a code block right after `</think>` is an answer, also when a quote or a backtick stands
+  before the tag. Before, the whole answer could stay in the thinking, and the reply was empty (upstream `046799b28`).
+  When a request has tools, this holds only behind inline code that is closed: a tool call that the thinking only quotes
+  must not run.
+- A tool argument that holds XML `<parameter ...>` elements stays whole. Before, the value ended at the first
+  `</parameter>`, and the client got a cut file as a complete one (upstream #11220, Szilagyi-Sandor-Matyas). The parser
+  looks for each tag of a long value one time: an argument of 20 KB that quotes tool calls takes 0.3 s of CPU, not 1.1
+  s.
+- With Qwen4, a tool call ends at the model's own control token. A file that quotes tool calls or tags reaches the
+  client whole, and a call that a file only quotes does not run. Before, the server guessed from the text: of 44 real
+  replies with a call, it read 10 wrong. Six files arrived cut, two calls had no end, and one page ran three calls that
+  it only quotes (EXP-0033). `STRATA_CALL_TAGS=0` turns it off.
+- With Qwen4, a tag that a reply quotes stays text in the next prompt. Before, it became a control token there: the
+  model saw a tool call that it had not made, and the engine read the whole reply again.
+- A tool call right behind a code block: the tag `<tool_call>` is no text of the answer any more. The template of Qwen4
+  writes nothing between an answer and its call. When the answer ended with a code block, the client saw the tag, the
+  next prompt had it twice, and the engine read the whole reply again. The call itself ran before too.
+- A tool name with an invisible character in it (a zero-width space) finds its tool, if only one tool matches (upstream
+  #10785 and #10919, Burntgogi).
+- The JSON and stream answers name their character set (UTF-8). Windows PowerShell 5.1 showed other characters than
+  ASCII wrongly (upstream `8f301fa62`).
+- A picture in a tool result that the server has read before does not start the picture reader again. Before, each later
+  turn of such a conversation started it: about 1 GiB of RAM and a 9% slower write speed for a minute. A picture that
+  the server cannot open does not start it either, for example a broken `data:` address (upstream #10715,
+  theCosmicCrafter). A damaged PNG or JPEG file still does: only the reader finds that out.
+- A reply that stops inside the arguments of a tool call goes on from the same place. The server forbids the end token
+  for one token, at most four times in a reply. Before, the client got a call without an end. The second try (above)
+  cannot help there, because the client knows the call already. `STRATA_TOOL_MARKUP_RETRY=0` turns it off.
+- The web page: a message with a picture that the server cannot read goes back to the message box, with a button that
+  removes the picture (upstream #8447, MarrasFederico). The monitor shows no write speed from a request of one token
+  (upstream #8545, rudycelekli).
+- A JSON answer (`response_format`) that holds a code block inside a text value is accepted. Before, the server cut it
+  at the code block and answered with an error. A schema can refer to one alternative of a list (`#/$defs/x/oneOf/0`).
+  Both from upstream.
+- The server can stop a picture reader that has already ended (upstream).
+- A prompt that repeats a reply repeats the tokens that the model wrote. Before, the engine read the whole last reply
+  again in two cases. The model can split a text otherwise than the tokenizer does. Or it writes a line break beside a
+  tag (before `</think>` or `<tool_call>`), and the template removes it. The server keeps the tokens of the last eight
+  conversations (`terminal/serve/held_tokens.py`). A quoted tag never becomes a control token, and the text of the
+  system, the user and the tools never changes. Upstream has open reports of the first case (#11149, #8166).
+  `STRATA_REPLY_TOKENS=0` turns it off.
+- `NaN`, `Infinity` and `1e999` in the arguments of a tool call stay text. Before, the client got arguments that are not
+  valid JSON (upstream #11177, Szilagyi-Sandor-Matyas).
+- Each streamed event goes out at once (`TCP_NODELAY`, upstream #10915, VitalyAnkh).
+- The token count of the Anthropic API leaves out the tools when `tool_choice` is `none`, as the request itself does
+  (upstream #12025, matias-casal).
+- When another program holds the log file, the server writes its log to a file beside it. Before, it did not start
+  (upstream report #12079).
+- After a STOP (the client left, or a stop text was found), the engine puts the state of the session back to the last
+  token that the client got. Before, the n-gram history and the tails of the attention index stayed one window ahead, so
+  the next message continued from a wrong state (upstream #8765, nentor). A STOP that comes right after a request is not
+  lost any more (upstream #8275), and a cache entry that is gone does not end the engine (upstream #7699, giphoo).
+- The KV stream does not write past its list when one window needs more KV blocks than there are slots (upstream
+  #10738). The run config of docs/RUN.md does not reach this case.
+- When the graphics card is gone (a driver reset, or Windows took it away), the engine ends at once, and the server
+  starts it again. Before, it could hang (upstream #10775).
+- The picture reader prepares a picture as Qwen does. It resizes the picture directly to the size that Qwen's rule
+  gives. Before, it added black bars, and it rounded another way when a side was exactly between two sizes (upstream
+  #12050, i-Vladimir-i). Transparent parts become white. Before, they got the color that is stored under them, mostly
+  black (upstream #11850, router0mail). Build the reader again: `vaga\build_vision.cmd`.
+- CUDA 12.9 and 13.0 make wrong code for two byte stores of a Q8_0 scale. The two kernels use another form now (upstream
+  `d6712de45`, zacharyblasczyk). The run config of docs/RUN.md does not run them.
+
 ## [2026.12.8] - 2026-12-22
 
 Upstream base: v0.2.27 (117c554a8) with the nine ports of 2026.12.4. New ports: the DFlash2 drafter (`61c21fece`), five

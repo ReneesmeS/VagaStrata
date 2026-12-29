@@ -204,6 +204,48 @@ class OnDemandReader(unittest.TestCase):
         svc = Service(engine, tok, ChatTemplate(ROOT / "serve/chat_template.jinja"), vision=v)
         return svc, engine
 
+    def test_an_invalid_picture_never_starts_the_reader(self):
+        """A bad data: URL is a 400 without spending the elastic reader's VRAM: validation happens before its start."""
+        v = Vision({"exe": "gpu-reader", "mmproj": "m", "model": "t", "gpu": True, "elastic": True}, lazy=True)
+        started = []
+
+        def restart():
+            started.append(v.spawn[0][0])
+            v.proc = mock.Mock()
+            v.proc.poll.return_value = None
+            v.stopped = False
+        v.restart = restart
+        svc, engine = self.service(v)
+        svc.free_vram_mib = lambda: None                    # (not this PC's card)
+        with self.assertRaisesRegex(ValueError, "data: URL could not be read"):
+            svc.prepare([{"role": "user", "content": [
+                {"type": "text", "text": "what is it"},
+                {"type": "image", "source": "data:image/png;base64,abcde"}]}], None, {})
+        self.assertEqual(started, [])
+        self.assertEqual(engine.calls, [])
+
+    def test_valid_uncached_followed_by_invalid_never_starts_the_reader(self):
+        """strict=True must check every picture in a batch, not short-circuit on the first uncached valid one."""
+        v = Vision({"exe": "gpu-reader", "mmproj": "m", "model": "t", "gpu": True, "elastic": True}, lazy=True)
+        started = []
+
+        def restart():
+            started.append(v.spawn[0][0])
+            v.proc = mock.Mock()
+            v.proc.poll.return_value = None
+            v.stopped = False
+        v.restart = restart
+        svc, engine = self.service(v)
+        svc.free_vram_mib = lambda: None
+        valid_png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+        with self.assertRaisesRegex(ValueError, "data: URL could not be read"):
+            svc.prepare([{"role": "user", "content": [
+                {"type": "text", "text": "compare"},
+                {"type": "image", "source": valid_png},
+                {"type": "image", "source": "data:image/png;base64,abcde"}]}], None, {})
+        self.assertEqual(started, [])
+        self.assertEqual(engine.calls, [])
+
     def test_a_gpu_reader_that_does_not_start_is_the_cpu_reader_for_this_start_only(self):
         v = self.vision(tempfile.mkdtemp())
         v.gpu_fails = True
@@ -332,7 +374,7 @@ class OnDemandByDefault(unittest.TestCase):
                 c = apply_vision_defaults(self.cfg(args=["--vision", "--vram-reserve-mib", "700"]))
                 self.assertNotIn("elastic", c["vision"])                                    # no key written: the reader starts with the server
                 self.assertEqual(c["args"][c["args"].index("--vram-reserve-mib") + 1], "700")   # the resident path's reserve, not 2,048
-                self.assertFalse(f(self.cfg(vision={"exe": "component:engine/strata-vision"})))
+                self.assertFalse(f(self.cfg(vision={"exe": "engine/strata-vision"})))
                 self.assertFalse(f(self.cfg(backend="cuda")))
 
     def test_the_spark_class_still_takes_an_explicit_elastic_key_either_way(self):
@@ -382,7 +424,7 @@ class OnDemandByDefault(unittest.TestCase):
             c = apply_vision_defaults(self.cfg(args=["--vision", "--vram-reserve-mib", "700"]))
             self.assertNotIn("vram_elastic", c)
             self.assertEqual(c["args"][c["args"].index("--vram-reserve-mib") + 1], "2048")
-        self.assertTrue(vision_on_demand_by_default(self.cfg(vision={"exe": "component:engine/strata-vision.exe"})))
+        self.assertTrue(vision_on_demand_by_default(self.cfg(vision={"exe": "engine/strata-vision.exe"})))
         self.assertTrue(vision_on_demand_by_default(self.cfg(vision={"exe": "C:/e/strata-vision.exe"})))
         bs = chr(92)
         self.assertTrue(vision_on_demand_by_default(self.cfg(vision={"exe": "C:" + bs + "e" + bs + "strata-vision.exe"})))

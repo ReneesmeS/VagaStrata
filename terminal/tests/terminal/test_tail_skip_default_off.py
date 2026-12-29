@@ -17,7 +17,6 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from serve import server  # noqa: E402
 from strata_control import speed_switches as ss  # noqa: E402
-from strata_control import tune_engine  # noqa: E402
 
 NAME = "STRATA_ROUTE_TAIL_SKIP"
 
@@ -72,19 +71,6 @@ class DefaultHelper(unittest.TestCase):
     def test_a_value_that_is_there_is_never_changed_not_even_an_empty_one(self):
         for value in ("7", "0", "", "3"):
             self.assertEqual(ss.engine_env_defaults({NAME: value})[NAME], value)
-
-
-class TuningRunsMeasureWhatALaunchRuns(unittest.TestCase):
-    def test_the_measurement_engine_starts_off_unless_told_otherwise(self):
-        harness = tune_engine.EngineHarness(Path("strata"), {}, env={"PATH": "/bin"})
-        self.assertEqual(harness._start_env()[NAME], "0")
-        on = tune_engine.EngineHarness(Path("strata"), {}, env={"PATH": "/bin", NAME: "7"})
-        self.assertEqual(on._start_env()[NAME], "7")
-        with mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop(NAME, None)
-            with mock.patch("strata_control.tuning.engine_env", return_value=None):
-                inherit = tune_engine.EngineHarness(Path("strata"), {})
-            self.assertEqual(inherit._start_env()[NAME], "0")
 
 
 if __name__ == "__main__":

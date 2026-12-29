@@ -6,8 +6,8 @@ to 8-bit RGB. The same decoder llama.cpp's mtmd uses in the `strata-vision` help
 
 pin: 3cf03257f219afbe7334045ff7c6a06ac68c627d
 
-Source: `vendor/stb/stb_image.h` of https://github.com/ggml-org/llama.cpp at that commit (the same pin as `third_party/strata-ggml`,
-and `third_party/strata-gguf-py`). It is stb_image **v2.30** by Sean Barrett (https://github.com/nothings/stb). Licence: MIT or
+Source: `vendor/stb/stb_image.h` of https://github.com/ggml-org/llama.cpp at that commit (the same pin as `third_party/strata-ggml`).
+It is stb_image **v2.30** by Sean Barrett (https://github.com/nothings/stb). Licence: MIT or
 public domain, your choice; the licence text is at the end of `stb_image.h` (kept, unchanged) and in `LICENSE`. There are no Strata edits: `stb_image.h`
 is byte-identical to the upstream file (LF line ends).
 

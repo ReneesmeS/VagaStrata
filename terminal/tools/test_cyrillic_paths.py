@@ -1,6 +1,5 @@
-"""#3202: a Windows 11 with Russian localization (cp1251 / cp866 code pages): a Cyrillic folder name must reach the engine,
-the run config and the tools unchanged."""
-import json
+"""#3202: a Windows 11 with Russian localization (cp1251 / cp866 code pages): a Cyrillic folder name must reach the engine
+unchanged."""
 import os
 import subprocess
 import sys
@@ -21,15 +20,6 @@ class CyrillicFolder(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
-
-    def test_run_config_in_a_cyrillic_folder_is_found_and_read(self):
-        from strata_control import discovery
-        cfg = self.dir / "strata-q2_0.json"
-        cfg.write_text(json.dumps({"exe": "x", "args": ["--native", str(self.dir / "m.gguf")]}, ensure_ascii=False), encoding="utf-8")
-        place = discovery.places(explicit=self.dir)[0]
-        self.assertEqual(place.configs, 1)
-        back = json.loads(discovery.config_files(self.dir)[0].read_text(encoding="utf-8"))
-        self.assertIn(WORD, back["args"][1])
 
     def test_a_child_python_gets_the_path_as_an_argument_and_prints_it_back(self):
         # the server starts the engine through serve.server.popen; the child reads the argument and its own file listing

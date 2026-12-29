@@ -10,8 +10,9 @@ Needs git with the `upstream` remote, and the GitHub CLI (`gh`) for the releases
 The output is Markdown.
 - The commits and the releases start after the "Reviewed up to" commit of research/upstream.md (decision D-018: we
   port single commits, so the merge base stays at the last merge). --since gives another start.
-- Each commit names what it changes in the parts that we keep: engine, serve, tools (with the file names), or only
-  their tests. A commit that our history already holds (`git cherry-pick -x`) is marked "ported".
+- Each commit names what it changes in the parts that we keep: engine, serve, control, tools (with the file names), or
+  only their tests. A commit that changes only files that we removed is not listed. A commit that our history already
+  holds (`git cherry-pick -x`) is marked "ported".
 - A pull request that research/upstream.md already names is marked "listed".
 """
 from __future__ import annotations
@@ -43,6 +44,7 @@ def score(title: str) -> int:
 KEPT = ["engine/src/core", "engine/src/kernels", "engine/src/prefill", "engine/src/quant", "engine/src/spec",
         "engine/src/program", "engine/src/ngram", "engine/src/platform", "engine/src/artifact",
         "engine/include", "engine/cmake", "engine/CMakeLists.txt", "terminal/serve", "terminal/tools"]
+CONTROL = "terminal/strata_control/"      # of this folder, only the files that we have
 
 
 def run(*cmd: str, check: bool = True) -> str:
@@ -64,13 +66,21 @@ def is_test(path: str) -> bool:
     return name.startswith("test_") or "_test." in name or "/tests/" in path
 
 
-def areas(commit: str) -> str:
-    """What a commit changes in the parts that we keep: engine, serve, tools (with the names of up to 3 files or
-    folders, else their count), or only tests."""
-    files = [f for f in run("git", "show", "--name-only", "--format=", commit, "--", *KEPT).splitlines() if f]
+def kept_and_removed() -> tuple[list[str], set[str]]:
+    """The paths to look at, and the files in them that we removed."""
+    here = set(run("git", "ls-files").splitlines())
+    paths = KEPT + sorted(f for f in here if f.startswith(CONTROL))
+    gone = run("git", "log", "--diff-filter=D", "--no-renames", "--format=", "--name-only", "HEAD", "--", *KEPT)
+    return paths, set(gone.splitlines()) - here
+
+
+def areas(files: list[str]) -> str:
+    """What a commit changes in the parts that we keep: engine, serve, control, tools (with the names of up to 3 files
+    or folders, else their count), or only tests."""
     tags = []
     for part, prefix, name_of in (("engine", "engine/", lambda f: f.rsplit("/", 1)[-1]),
                                   ("serve", "terminal/serve/", lambda f: f.rsplit("/", 1)[-1]),
+                                  ("control", CONTROL, lambda f: f.rsplit("/", 1)[-1]),
                                   ("tools", "terminal/tools/", lambda f: f.split("/")[2])):
         hit = [f for f in files if f.startswith(prefix)]
         names = sorted({name_of(f) for f in hit if not is_test(f)})
@@ -112,14 +122,19 @@ def main() -> int:
     lines += ["## New releases", ""]
     lines += [f"- {r['tagName']} ({r['publishedAt'][:10]}): {r['name']}" for r in new] or ["- none"]
 
-    log = run("git", "log", "--no-merges", "--format=%H %s", f"{since}..{a.remote}/main", "--", *KEPT)
-    commits = [c.split(" ", 1) for c in log.splitlines()]
+    paths, gone = kept_and_removed()
+    log = run("git", "log", "--no-merges", "--name-only", "--format=%x00%H %s", f"{since}..{a.remote}/main", "--", *paths)
+    commits = []
+    for entry in log.split("\0")[1:]:
+        head, *files = [x for x in entry.splitlines() if x]
+        if files := [f for f in files if f not in gone]:
+            commits.append((*head.split(" ", 1), areas(files)))
     ported = set(re.findall(r"\(cherry picked from commit ([0-9a-f]{40})\)",
                             run("git", "log", "--format=%b", f"{merge}..HEAD" if merge else "HEAD")))
     lines += ["", f"## Upstream commits in the parts we keep ({len(commits)})", ""]
-    for full, subject in commits[:80]:
+    for full, subject, what in commits[:80]:
         mark = " (ported)" if full in ported else ""
-        lines.append(f"- {full[:9]} [{areas(full)}]{mark} {subject}")
+        lines.append(f"- {full[:9]} [{what}]{mark} {subject}")
     if not commits:
         lines.append("- none")
     if len(commits) > 80:

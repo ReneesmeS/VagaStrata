@@ -39,7 +39,7 @@ class Qwen4Family(unittest.TestCase):
     def render(self, **kw):
         """The prompt as serve renders it: Service.render_prompt makes the kwargs safe for the template (it raises on medium / max and on a conflicting pair)."""
         svc = object.__new__(server.Service)
-        svc.hy4, svc.template, svc.stop_ids, svc.family = False, self.ct, set(), "qwen4"
+        svc.template, svc.stop_ids, svc.family = self.ct, set(), "qwen4"
         return svc.render_prompt(USER, None, kw)
 
     def request(self, word):
@@ -92,7 +92,7 @@ class Levels(Qwen4Family):
         msgs = [{"role": "user", "content": "What is the weather in Paris?"}, {"role": "assistant", "content": "Sunny.", "reasoning_content": "Look it up."},
                 {"role": "user", "content": "And Rome?"}]
         svc = object.__new__(server.Service)
-        svc.hy4, svc.template, svc.stop_ids, svc.family = False, self.ct, set(), "qwen4"
+        svc.template, svc.stop_ids, svc.family = self.ct, set(), "qwen4"
         self.assertEqual(svc.render_prompt(msgs, None, {}), GOLDEN["history_reasoning"]["string"])
         self.assertEqual(svc.render_prompt(msgs, None, {"preserve_thinking": False}), GOLDEN["history_reasoning_nopreserve"]["string"])
         tools = [{"type": "function", "function": {"name": "search", "description": "Search.", "parameters": {"type": "object", "properties": {"q": {"type": "string"}}}}}]
@@ -104,7 +104,6 @@ class Levels(Qwen4Family):
 class ServiceHooks(Qwen4Family):
     def service(self):
         svc = object.__new__(server.Service)
-        svc.hy4 = False
         svc.template = self.ct
         svc.stop_ids = {248046}
         svc.family = None

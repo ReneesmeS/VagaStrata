@@ -1,5 +1,4 @@
-"""serve/server.py runs as a SCRIPT as well as a module (setup.py starts it as `python serve/server.py --engine strata --config ...`, the run-<model>
-scripts do the same; Control, `strata launch` and the tuning start use `-m serve.server`).
+"""serve/server.py runs as a SCRIPT as well as a module: `python serve/server.py --engine strata --config ...` and `python -m serve.server ...`.
 
     python -m pytest serve/test_server_script_mode.py
 
@@ -59,18 +58,13 @@ class ScriptMode(unittest.TestCase):
                 self.assertEqual(status, 200)
             finally:
                 p.terminate()
-                try:
-                    p.wait(timeout=15)
+                try:                        # until the output ends, not only `p`: in a venv on Windows the server is a child of `p`, and it uses the folder
+                    p.communicate(timeout=15)
                 except subprocess.TimeoutExpired:
                     p.kill()
-                    p.wait(timeout=15)
+                    p.communicate(timeout=15)
                 if p.stdout:
                     p.stdout.close()
-
-    def test_setup_py_starts_the_server_by_that_path(self):
-        # the two places setup.py starts it; if setup.py changes how it starts the server these tests must follow
-        text = (SERVER.parents[1] / "setup.py").read_text(encoding="utf-8")
-        self.assertGreaterEqual(text.count('str(ROOT / "serve" / "server.py")'), 2)
 
 
 if __name__ == "__main__":

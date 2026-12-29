@@ -46,7 +46,7 @@ This page gives the rules that we use and the approved terms.
 
 ## Public text
 
-This repository can become public. Write only technical facts.
+This repository is public. Write only technical facts.
 
 - Do not write personal names, user names, e-mail addresses, home folder paths or the names of local files.
 - Use placeholders for local paths and names, for example `<model folder>`, `<pack>` and `<run config 256K>`.
@@ -70,10 +70,12 @@ Use the term in the first column. Do not use the words in the last column.
 | KV cache | The keys and values that the attention layers keep for each token of the context | K/V (except in engine logs) |
 | KV streaming | The KV cache in page-locked RAM, with 20,480 cells of each attention layer in VRAM (`--kv-resident`) | |
 | n-gram table | `per_layer_token_embd` in shard 2 of the GGUF | PLE table, engram |
-| draft layer | The MTP layer that proposes tokens for speculative decoding | MTP sidecar, drafter |
+| drafter | The part that proposes tokens for the main model to check: DFlash2 or the draft layer | speculator |
+| draft layer | The MTP layer of the model file, one of the two drafters | MTP sidecar |
 | adaptive tier | The engine part that moves often-used experts from the RAM copy into the expert cache (`--adapt-swaps`) | adaptive swaps (except in code) |
 | prompt lookup | Drafts from an earlier repeat of the text (`--suffix-draft`) | suffix drafts (except in code) |
-| verify window | The tokens that the engine reads in one decode step (1 to 12) | window (alone) |
+| verify window | The tokens that the engine reads in one decode step (1 to 8, or up to 16 in a copy window) | window (alone) |
+| copy window | A verify window with drafts from an earlier repeat of the text (`--lookup-max-t`) | |
 | yardstick | The quality measurement of `vaga/yardstick.py`: top-1 agreement, KL and perplexity on fixed texts | |
 | shape | The model dimensions that are compiled into the engine (`STRATA_GEOMETRY`) | geometry (except in code) |
 | pack | The folder with the tensor index, the tokenizer and the draft layer | |

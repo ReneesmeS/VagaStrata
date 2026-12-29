@@ -10,10 +10,10 @@ The procedure for a review and a port is in [docs/UPSTREAM.md](../docs/UPSTREAM.
 |---|---|
 | Upstream | [Niko1221/Strata](https://github.com/Niko1221/Strata), MIT |
 | Last merge | v0.2.27 (commit 117c554a8, released 2026-12-04), merged in d7f8ddda2. The last merge (D-018). |
-| Newest release | v0.2.37 (2026-12-21), reviewed on 2026-12-22 (below) |
-| Reviewed up to | `7c98495a3` (upstream `main` after v0.2.37, 2026-12-21), reviewed on 2026-12-22 (below) |
+| Newest release | v0.2.44 (2026-12-25), reviewed on 2026-12-27 (below) |
+| Reviewed up to | `464a7bde8` (upstream `main` after v0.2.44, 2026-12-25), reviewed on 2026-12-27 (below) |
 | Engine version of the last merge | 0.1.74 |
-| Our changes on top | About 1,900 new lines in 30 files of the engine and 800 in 11 files of the server (2026-12-22, ports and tests included), plus the removals of the phases A and B1 |
+| Our changes on top | About 3,000 new lines in 59 files of the engine and 4,700 in 69 files of the server (2026-12-28, ports and tests included), plus the removals of the phases A, B1 and B2 |
 
 ## Review of v0.2.28 (2026-12-05)
 
@@ -32,7 +32,7 @@ installer, the app and their tests.
 | `ba384c847` | gguf hc down: `STRATA_GR_DOWN_RPW` rows per warp | ported ([EXP-0015](EXP-0015-ports-0.2.28.md)) | The GGUF write path. Measure it. |
 | `9f7f0a994` | gguf: hc down with 1 row per warp at T=1 by default; `STRATA_HC_PERSIST=1` start fix | ported ([EXP-0015](EXP-0015-ports-0.2.28.md)) | The GGUF write path at T=1. Measure it. |
 | `c0120dde4` | decode: 16-warp expert kernels for K-quant and Q8_0 experts (`STRATA_GU_NT512`) | try | Our down projections are Q4_K, but only the experts in the expert cache use these kernels. |
-| `2bdd134a2` | serve: a Qwen4 GGUF run starts with a bare `--vision` and keeps its picture reader | ported ([EXP-0015](EXP-0015-ports-0.2.28.md)) | Pictures in the run config ([EXP-0014](EXP-0014-pictures.md)). |
+| `2bdd134a2` | serve: a Qwen4 GGUF run starts with a bare `--vision` and keeps its picture reader | ported ([EXP-0015](EXP-0015-ports-0.2.28.md)), removed on 2026-12-26 | Pictures in the run config ([EXP-0014](EXP-0014-pictures.md)). The code was for upstream's own Qwen4 setup (`serve/qwen4_kind.py`, decision D-027). The `vision` section of docs/RUN.md does not need it. |
 | `8104ebcb2` | generate: the n-gram table's residency counts only the experts that the card does not hold | reject | Linux and HIP only. |
 | `b31220194` | release stamp 0.2.28 | reject | Version numbers of the app. |
 | `7132dafee` | Qwen4: a start never gives the engine a prepared file that is not on the disk | reject | Launcher logic; our run configs are written by hand. |
@@ -48,8 +48,8 @@ them are installer, app and `.strata` engine work. 3 can help here.
 | `f9f5e3599` | serve: "Read pictures off" means no reader; the reader comes from the engine in use; a reader that cannot start never stops the engine | ported ([EXP-0018](EXP-0018-pictures-run-config.md)) | Pictures in the run config: a fault of the reader must not stop the engine. Tested: HTTP 503 for the picture, text still works. |
 | `ab98cf3af` | tests: two follow-ups to the picture gate | ported ([EXP-0018](EXP-0018-pictures-run-config.md)) | Tests of the same picture path. Its change to `test_qwen4_vision_features.py` (upstream's `.strata` picture work, not in our tree) is left out. |
 | `de8d8c508` | q4lite and spec: opt-in drafts for structured output; on the GGUF path, the suffix drafter | try | Can make JSON, tables and tool calls faster. It is opt-in, so the default output does not change. Its `engine/src/q4lite` part does not apply (Phase B1). |
-| `162e5e90c` | qsa_prompt_attn: the Volta (sm_70) kernel body only in the sm_70 image | port (small) | Upstream compared the machine code: the sm_120 kernels do not change. Our binary loses the unused Volta kernel bodies. |
-| `4d6733f90`, `ca4837d95`, `36743a2c6`, `c41053f02` | serve: the `thinking` and effort keys of a run config | reject | Our run configs do not set these keys. A later port in `serve/qwen4_kind.py` can need them as context. |
+| `162e5e90c` | qsa_prompt_attn: the Volta (sm_70) kernel body only in the sm_70 image | ported (2026-12-28) | Upstream compared the machine code: the sm_120 kernels do not change. Our binary loses the unused Volta kernel bodies. |
+| `4d6733f90`, `ca4837d95`, `36743a2c6`, `c41053f02` | serve: the `thinking` and effort keys of a run config | reject | Our run configs do not set these keys. Their file, `serve/qwen4_kind.py`, is removed (2026-12-26, decision D-027). |
 | `643dd5419`, `4d2338ae0`, `07e17e759`, `8146b8298`, `6bad54c29`, `5ff2acdc5` | the `.strata` tiers and `strata-q4-lite`: pictures, drafts, sm_70 | reject | Not in our tree (Phase B1). |
 | `e1fa6a33b`, `8acaae625`, `f851376fc`, `b75e3b57a`, `ed0aa3f11` | Control, the installer and the CLI | reject | Not used here. |
 
@@ -72,12 +72,12 @@ measurement.
 | Commit | Subject | Decision | Reason |
 |---|---|---|---|
 | `0645bcfe1` | Qwen's draft layer of 2026-12-07 for the GGUF builds | used ([EXP-0020](EXP-0020-draft-layer-1207.md)) | We take the new draft layer from Unsloth's updated shard 1, not through upstream's installer. |
-| `d6712de45` | ptxas makes wrong code for two byte stores of a Q8_0 scale (`F2I.U8.F16`) | port (small) | CUDA 12.9 and 13.0 are affected, and our tree has both places. They run only for a kept bf16 row (`--keep-canonical`, a layer split) and in the opt-in CPU-order path. The run config of docs/RUN.md does not use them [V]. |
+| `d6712de45` | ptxas makes wrong code for two byte stores of a Q8_0 scale (`F2I.U8.F16`) | ported (2026-12-28) | CUDA 12.9 and 13.0 are affected, and our tree had both places. They run only for a kept bf16 row (`--keep-canonical`, a layer split) and in the opt-in CPU-order path. The run config of docs/RUN.md does not use them [V]. |
 | `44ec2414d` | the sm_86 hang, the T=1 FMA drift of the hyper-connection kernels, the fill without a profile | watch | `7baaabbb1` takes the sum-of-squares part back for the default kernel, to keep the output of 0.1.75.1. The `rsqrtf` part also changes the output: it needs the yardstick. |
-| `eae0e2f63` | n-gram table: no `madvise` and no mutex for each row in the small-batch RAM gather | try | The n-gram table read at T=1. It applies to our tree. |
-| `188b6b1f0` | n-gram table: the read-ahead hints only for a locked table (#7930) | try | The n-gram table read. It applies to our tree. |
-| `1a8001cf7`, `7904b010e` | engine serve: a STOP right after a GEN line is not lost (#8275) | port | A fault of the server protocol. |
-| `2e2190a2e` | engine: a borrow whose donor is gone reads the prompt plainly (#7699) | port | A cache miss must not stop the engine. |
+| `eae0e2f63` | n-gram table: no `madvise` and no mutex for each row in the small-batch RAM gather | reject (2026-12-27) | For an n-gram table in RAM. Ours is read directly from the SSD [V]. |
+| `188b6b1f0` | n-gram table: the read-ahead hints only for a locked table (#7930) | reject (2026-12-27) | For an n-gram table in RAM. Ours is read directly from the SSD [V]. |
+| `1a8001cf7`, `7904b010e` | engine serve: a STOP right after a GEN line is not lost (#8275) | ported (2026-12-28) | A fault of the server protocol. |
+| `2e2190a2e` | engine: a borrow whose donor is gone reads the prompt plainly (#7699) | ported (2026-12-28) | A cache miss must not stop the engine. |
 | `a16119dac` | serve: a code fence right after `</think>` ends the thinking | ported (2026-12-21) | A code fence right after `</think>` gave empty answers with GSQ-RCO IQ3_XXS [C]. Our server uses the same parser. The base of the port of `6a134bcc2`. |
 | `61aa7b809` | the draft layer at one stream: fused cluster pick and select (part of #8211) | try | The draft layer is on our critical path. Measure it here. |
 | `0bf690c8b` | serve: a prefix that the chat template does not render alone | reject | Only the Strata app sends `strata_prefix`. |
@@ -85,7 +85,7 @@ measurement.
 | `e5e06725c` | DirectFile: open a path in the ANSI code page on Windows (#8132) | reject | Our paths are ASCII. |
 | `be5cfe651`, `aa611eaf7` | #7919 and its revert | reject | Together they change nothing. |
 | `8c9f9c0cf`, `d706f598a` | sm_120: a bit-plane output head behind the build option `STRATA_BW_Q4_BUILD` (off) | watch | No measurement on a laptop. |
-| `61c21fece`, `718e439e4` and others | the DFlash2 drafter for Qwen4 on CUDA | watch | It needs a drafter file of 0.8 GB and a large port. Two 8 GB laptops report 57 to 110 tok/s with it, on Linux and WSL2 [C]. |
+| `61c21fece`, `718e439e4` and others | the DFlash2 drafter for Qwen4 on CUDA | ported (`61c21fece`, [EXP-0030](EXP-0030-dflash2.md)) | It needs a drafter file of 0.8 GB and a large port. Two 8 GB laptops report 57 to 110 tok/s with it, on Linux and WSL2 [C]. |
 | `10fdb5b7d`, `a46d0d133`, `e9ac43b33`, `822a1feac` | IQ1_S, IQ1_M and IQ2 experts on CUDA | watch | Only for the GSQ-RCO files and other IQ1 or IQ2 files. |
 | The others | Strix Halo, RDNA, HIP, Metal, SYCL, the app, the installer, Control | reject | Not used here. |
 
@@ -106,7 +106,7 @@ Our changes on top of upstream:
 | `engine/CMakeLists.txt`, `engine/cmake/strata_gpu_engine.cmake` | Without the SYCL option, the other model engines and their tests (Phase A3 and A4) |
 | About 30 test files | Classes or methods that tested removed parts are gone (Phase A) |
 | `.gitattributes`, `tools/no_ggml_allowlist.txt` | Without the lines that named removed files (Phase B1) |
-| Removed paths | Phase A ([changelog](../CHANGELOG.md), 2026.12.1), Phase B1 (2026.12.4) and the code that nothing compiles or includes (2026-12-21, changelog: Unreleased). The git history keeps them. |
+| Removed paths | Phase A ([changelog](../CHANGELOG.md), 2026.12.1), Phase B1 (2026.12.4) and the code that nothing compiles or includes (2026.12.8), and the installer and the launcher (2026.12.9). The git history keeps them. |
 | `vaga/*`, `docs/*`, `research/*`, `README.md`, `AGENTS.md`, `CHANGELOG.md` | Our own files |
 
 ## Review after v0.2.29 (2026-12-09)
@@ -126,11 +126,12 @@ telemetry work. None changes code that we compile or run.
 - A benchmark on the same GPU (#8953: RTX 5060 Laptop 8 GB, i7-13645HX, DDR5-4800, Windows 11, UD-IQ4_XS, upstream
   engine 0.1.77, 256K): write 100 to 113 tok/s with answers of 512 tokens with thinking (temperature 1.0), read about
   1,875 tok/s with a 4K prompt [C]. Its settings: the DFlash2 drafter with `--spec 8`, a `q4_0` KV cache in RAM, 2,120
-  expert slots divided among the layers (`--expert-cache-per-layer`), `--pcie-frac 0.25`, five pool workers on the P-cores, and upstream's 20 GB trunk
-  copy of shard 1. Its log shows 75 to 77% cache hits and about 2% of the experts over PCIe, about 24.5 ms for each
-  window and about 2.65 tokens for each window. Our run config wrote 61.7 tok/s with answers of 128 tokens without
-  thinking (greedy) and read 1,545 tok/s ([EXP-0020](EXP-0020-draft-layer-1207.md)): about 34 ms for each window and
-  about 2.1 tokens for each window [E]. The texts differ; this comparison is not measured here.
+  expert slots divided among the layers (`--expert-cache-per-layer`), `--pcie-frac 0.25`, five pool workers on the
+  P-cores, and upstream's 20 GB trunk copy of shard 1. Its log shows 75 to 77% cache hits and about 2% of the experts
+  over PCIe, about 24.5 ms for each window and about 2.65 tokens for each window. Our run config wrote 61.7 tok/s with
+  answers of 128 tokens without thinking (greedy) and read 1,545 tok/s ([EXP-0020](EXP-0020-draft-layer-1207.md)): about
+  34 ms for each window and about 2.1 tokens for each window [E]. The texts differ; this comparison is not measured
+  here.
 
 ## Review of v0.2.30 (2026-12-13)
 
@@ -148,7 +149,7 @@ with the new options off [C]. Upstream's "main route" for a Qwen4 tier that does
 | `04bc7e159` | SpecMoEOff++ and MoRE: a missed expert with two or more hits in a window goes over PCIe one time, the others go to the CPU pool | watch | `strata-q4-lite` only, all switches off [V]. Our engine has a router look-ahead and an adaptive draft policy [V]. Our pool is RAM-latency bound, so the gain is small [E]. |
 | `c19bed9bd`, `29529a224` | n-gram table: batch reads of 65 to 256 rows | watch | A window of `--spec 3` reads 64 rows: no change here [V]. Port them with longer windows. |
 | `0a3511b4f`, `916715005`, `067400028` | QSA: anchor sharing, an LSA indexer, bucketed decode graphs, a `k8v4` tensor-core prompt kernel | watch | Mostly `strata-q4-lite`. The `k8v4` kernel runs here only with `--kv k8v4` and `STRATA_QSA_K8V4_TC=1` [V]. |
-| `2ab986f25`, `dac61886c`, `c1fb2a037`, `3da252681`, `f9fe657af` | Web chat: an unreadable picture goes back to the message box; the monitor shows no write speed from requests of one token | port (small) | Our server uses this page. They apply to our tree [V]. |
+| `2ab986f25`, `dac61886c`, `c1fb2a037`, `3da252681`, `f9fe657af` | Web chat: an unreadable picture goes back to the message box; the monitor shows no write speed from requests of one token | ported (2026-12-27) | Our server uses this page. They apply to our tree [V]. |
 | `425fb1bea` | Web chat: attach `.mq4`, `.mq5` and `.mqh` files as text | optional | Harmless. |
 | `89fb25d6b`, `6bd3ed374`, `ba3f128c5`, `58e819823`, `9c872600c`, `5173db096`, `44b637336`, `3b4c803c4`, `2a68dc2ca`, `9cb39c023`, `0f713f266`, `04d01fd56` | Prompt yield for batch slots; defaults for other GPU types (no sm_120 change); a header; Metal and HIP work; two GPUs; cache translation; a change and its revert; `strata-q4-lite` starts | reject | Not on our path [V]. |
 | The others | Intel Arc, SYCL, Control, the app, packaging, tests | reject | Not used here. |
@@ -261,13 +262,101 @@ Upstream's CPU pool was faster; its parts for our formats are ported.
 | The split of the missed experts between CPU and PCIe measures itself (`CpuMoeMissPool`) | not needed | Our engine has the measured share (0.30 to 0.50 here). Without a share (`--pcie-frac 0`) the windows are as fast: 26.0 against 26.1 ms [V]. |
 | One VRAM block for the dense weights (#9395, `1d087756e`) | done in another way ([EXP-0029](EXP-0029-dense-blocks.md)) | A few blocks give the same VRAM with less code. |
 | A Qwen4 GGUF runs as downloaded (#10453) | not needed | Our engine reads the GGUF in place since the fork. |
-| serve: reasoning that a client dropped from the history is restored, so the cached prefix is used again (#10018, kelvincht) | try | Some clients send the history without the reasoning. Then the server reads the last answer again. |
+| serve: reasoning that a client dropped from the history is restored, so the cached prefix is used again (#10018, kelvincht) | ported ([EXP-0033](EXP-0033-replies-read-again.md)) | Some clients send the history without the reasoning. Then the server reads the last answer again. |
 | `k8v4`: the fix for the KV blocks that come back from RAM (#10405, Geekmemz) | port before a test of `k8v4` | The roadmap has a test of `k8v4`. |
 | `--kv-grow` keeps the hot experts, and a guard in `lend()` (#8399, lgdevlop) | watch | Our run config keeps the KV cache in RAM and does not use `--kv-grow`. |
 | The conversation cache changes in one step (#9486, rocktboy1982) | watch | Our run config sets `--conversation-cache-mib 0`. |
 | The n-gram drafter resets in linear time (#10043, yidinghan); the n-gram table's rows are asked for earlier (#10462, Alon-W) | watch | Small parts of a window here. |
 | The vision tower runs on the CPU for cards below 23 GB | not needed | Our run config for pictures has it already ([EXP-0018](EXP-0018-pictures-run-config.md)). |
 | The app, the installer, Control, HIP, SYCL, Metal, batch slots, other model families | rejected | Not used here. |
+
+## Review of v0.2.38 to v0.2.44 (2026-12-27)
+
+Upstream released v0.2.38 to v0.2.44 from 2026-12-22 to 2026-12-25. Upstream `main` (`464a7bde8`) has 303 commits after
+`7c98495a3`. 93 of them change files that our tree has. Most of the work is for other models with their own engines:
+Muse-Glimmer 1.5, DeepSeek-V4.1-Flash-1214, Hy4.1-Flash and new files for NemoChonk. No commit changes a default of our
+run [V].
+
+The review of v0.2.37 missed parts of its server, because the release is one commit with 340 pull requests. This time
+upstream's tests of the server ran against our code: a test that fails can show a behaviour that we do not have. The
+second table lists what came out of it.
+
+| Commit | Subject | Decision | Reason |
+|---|---|---|---|
+| `e08288313` (#8765, NentoR) | A verify window that is dropped after a STOP leaves the session as it was before | ported | Our engine had the fault [V]: the window moves the n-gram history and the tails of the attention index forward, and only a commit corrects them. The next message then starts from a wrong state. |
+| `1080bd06f` (#11211, router0mail) | The price of a lookup window size is checked again after 16 rounds, not 300 | ported | The first rounds of a size are its slowest. It acts only on sizes that the drafter does not use, so it needs `--lookup-max-t` with DFlash2. |
+| `5eedc4a7a` (#10738, #10775) | The bounds of the KV stream; a GPU that is gone ends the engine at once | ported in part | Left out: other streams for the drafter (AMD), and the read-ahead of a mapped Q8_0 or BF16 table (ours is IQ4_NL with direct reads). |
+| `765a276b2` (#11220, Szilagyi-Sandor-Matyas) | A tool argument that holds XML `<parameter>` elements stays whole | ported | Before, the client got a cut file as a complete one [V]. The parts of #10203 stay out (see the review of v0.2.36.1). |
+| `046799b28` | A code block right after `</think>` is the answer | ported in part | Left out: the special token `</think>` always ends the thinking. If the model quotes the tag with this token, a quoted tool call would run. It needs a test with the model. When a request has tools, our rule for the code block holds only behind inline code that is closed: without that, a call that the thinking quotes ran [V]. |
+| `71ccbcd01`, `497e8ae9c` (#10785, #10919, Burntgogi) | Invisible characters in the name of a tool | ported | The part of the shared parser. |
+| `8f301fa62` | The answers name their character set | ported | Windows PowerShell 5.1 showed other characters than ASCII wrongly. |
+| `b8aeaff3d`, `50c9dc11c` (#10715, theCosmicCrafter) | A picture that is in the cache, or cannot be read, does not start the picture reader | ported | With a picture in a tool result, each later turn started the reader: 1 GiB of RAM and a 9% slower write speed for a minute [V]. |
+| `e93a95ef5` (#10852) | The PCIe probe wakes the link of a laptop GPU | not needed | 28 of 28 starts here read the full 28.6 GB/s [V]. |
+| `4cca98245` (#11036) | One read of each layer fills the VRAM and the RAM copy at the start | not needed | The VRAM part takes 1.2 s of a start here [V]. |
+| `d79700b21` (#11210) | Each lent expert slot is filled again after a prompt | not needed | Our tree does not have the tracker with the fault: it fills each lent slot again [V]. |
+| `3d8ea1927` (#10654) | The limit of the shared GPU memory with one GPU | done in another way | [EXP-0017](EXP-0017-shared-gpu-memory.md) counts the use of all adapters. |
+| `c88f6a47c`, `b16be0cb3`, `974e0ff52` | The CPU pool on P- and E-cores, on Linux, and its PCIe limit | not needed | Our pool has five workers on P-cores. The rest is for Linux or for a pool that our tree does not have [V]. |
+| `da489eee1`, `74b5ae982`, `aa498cb89`, `1c8ea6ebf` | `STRATA_PLE_COMPACT`, the layer-major prompt path, the Loop adapter, the bit-plane head | not needed | Off in our run [V]. |
+| `564d85431`, `96d5c5ee2` (#8121) | Streams as HTTP/1.1 chunks | watch | A client sees when a stream breaks off. No fault with our clients is known. |
+| `0f2e895f9` (#11115), `545456d15` (#11113) | `POST /v1/completions` with a raw prompt; `max_tokens` in the run config | watch | New functions. Port them when a client needs them. |
+| `8adbe5398` | A new design of the web page | watch | 25 files. Our page works. |
+| `a01307683`, `1c1c7063a` | The thinking that a template closes itself; the thinking budget before the loop stop | not needed | Qwen4's template closes the thinking only when it is off [V]. The other two options are off in RUN.md. |
+| `2d573a6bd`, `96c093d49`, `efa72cd37` | Parked conversations on the SSD | reject | Our run config has no conversation cache. |
+| The others | Other models, HIP, SYCL, Metal, Volta, batch slots, the app, the installer, packaging | reject | Not used here. |
+
+Parts of v0.2.37 that the earlier review missed:
+
+| Part | Decision | Reason |
+|---|---|---|
+| The second try for a broken tool call, for Qwen4 | ported | Different here: the second reply opens as the Qwen4 template does. |
+| #9857 (celvin): a tool call in the history as the model wrote it | ported | [EXP-0033](EXP-0033-replies-read-again.md). The store keeps digests, not whole files. |
+| #10018 (kelvincht): the thinking that a client dropped comes back | ported | EXP-0033. The store is bounded by its size, and no text goes to the log. It finds a reply by the whole conversation before it, as the open #11314 does, with the tools and the system messages. The thinking is left out when the prompt fills 85% of the context. |
+| JSON answers with a code block in a value; the stop of a picture reader that is gone | ported | Two small faults that upstream's tests showed here. |
+| #8562 (macek-systemart): the end of a spent thinking budget as the template writes it | ported | EXP-0033. Here also for a forced call. |
+| #4078: a quote that the model does not close does not keep a call open | reject | It ran a quoted call when a reply ended inside a value: 361 of 24,882 random texts, and none without the rule [V]. Only the search in linear time is ported. |
+| `continue_final_message`, `preserve_thinking` for each request, the switches of a template | watch | New functions of the API. |
+
+From the open list of v0.2.28 to v0.2.30, now ported: `1a8001cf7` and `7904b010e` (#8275: a STOP right after a request
+is not lost), `2e2190a2e` (#7699), `d6712de45` (the compiler fault with FP16 scales), `162e5e90c` (no Volta kernel in
+our program), and the web page fixes `2ab986f25`, `dac61886c`, `c1fb2a037`, `3da252681` and `f9fe657af`. Rejected:
+`eae0e2f63` and `188b6b1f0`, because they are for an n-gram table in RAM, and ours is read directly from the SSD [V].
+
+Our own changes from this round:
+
+- **A call that breaks off goes on.** The second try works only on text that the client does not have yet. The server
+  now continues a call that the client knows already, with the end token banned for one token (the way of upstream's
+  `think_eos_ban`).
+- **A prompt repeats the tokens that the model wrote** (`terminal/serve/held_tokens.py`). Upstream has open reports of
+  replies that are read again because the tokenizer splits them otherwise (#11149, #8166), and no fix for this engine.
+  The same change keeps white space that the model wrote beside a tag ([EXP-0033](EXP-0033-replies-read-again.md)).
+- **The control tokens decide where a call ends.** Upstream's parser reads only the text, with many rules for quotes.
+  With real replies of Qwen4, these rules cut files and ran quoted calls ([EXP-0033](EXP-0033-replies-read-again.md))
+  [V].
+- **A call right behind a code block.** When an answer ends with a code block, Qwen4's template puts `<tool_call>`
+  directly after the closing fence. The parser of upstream (state of v0.2.44) sends the tag to the client as text and
+  runs the call. The next prompt then has the tag twice. Ours gives the tag to the call [V].
+- **The parser looks for each tag of a long value once.** Upstream's code for XML elements in a value (#11220) reads the
+  whole value again for each piece of the stream: 13 s of CPU for a file of 30 KB [V].
+- **A window waits only for the n-gram rows of its own tokens**. The server asked for the rows of all
+  seven drafts and waited for all of them, also when `--draft-conf` let two into the window. The lead came from the
+  fork [strata-relic](https://github.com/KyokoTanaami/strata-relic).
+
+Pull requests and issues (state on 2026-12-27). On 2026-12-22, upstream closed many pull requests in a cleanup. Among
+them are #8076, #8693, #8207, #10251 and #9961 of the watch list. That is no verdict. #8945, #10198 and #10502 went into
+v0.2.37.
+
+| Number | Subject | Our status | Reason |
+|---|---|---|---|
+| #10371 (salihyesil59) | `--vram-physical`: the size of the expert cache from the card's own free memory, not from the budget of Windows | ported; in the run config since 2026-12-28 (decision D-030) | 7,807 instead of 7,043 MiB free on this laptop: 471 more expert slots, write +5.4%, read +4.5% ([EXP-0034](EXP-0034-engine-round-0.2.44.md)) [V]. RTX 4060 Laptop 8 GB with Windows: 1,881 to 2,538 experts, write 73.3 to 77.8 tok/s, the ranges overlap [C]. Past the budget, Windows can move GPU memory to the RAM. |
+| #7999 (RubenTorney) | `--lookup-max-t` with the DFlash2 drafter: copy windows longer than the 8 rows of the drafter | ported; in the run config with 12 since 2026-12-28 (decision D-030) | Edits of files are about 5% faster with 12, and 16 is not better ([EXP-0034](EXP-0034-engine-round-0.2.44.md)) [V]. |
+| #9334 (g0083) | The read-ahead of the n-gram rows follows `--draft-conf` | done in another way | The same fault. Ours also waits only for the rows that the window needs. |
+| #12050 (i-Vladimir-i), #11850 (router0mail) | The picture reader prepares a picture as Qwen does | ported | Codes in small tables: 2 of 8 to 8 of 8 correct [C]. |
+| #11177 (Szilagyi-Sandor-Matyas), #10915 (VitalyAnkh), #12025 (matias-casal), report #12079 | Valid JSON arguments, no delay in a stream, the token count without tools, a locked log file | ported | Small faults that we had [V]. Of #10915 only `TCP_NODELAY`. |
+| Basalt #2526 (larryllr) | A shorter decode of IQ4_XS rows | ported | The same bits. 1 to 5% less time for rows of two or more tokens [V]; one token takes another path. |
+| #9539 (osnoser1) | `STRATA_ZERO_COPY_COMBINE`: the GPU reads the CPU rows from the RAM directly | try | About 40 copies less for each window, the same bits [C]; 0.1 to 0.3 ms [E]. In `main` since v0.2.37. |
+| #9443 | A tensor-core kernel for the Q6_K output head from three rows up | try | Our drafter sends seven rows through the whole head in each window [V]. No number for our card. Measure the head first (`STRATA_DF2_PROFILE=1`). |
+| Report #11840 | A stall after the engine loads again, with `STRATA_FILE_RELEASE=1` | watch | Our run config sets this switch. The reporter shares the card with another program. Not seen here. |
+| #12073, #11584, #11582, #11777, #11390, #11239 | RAM guards, expert skipping, parser rules | reject | Our engine gives RAM back already; or no gain, or a loss of quality, or weaker rules than ours. |
 
 ## Upstream pace (2026-12-04)
 

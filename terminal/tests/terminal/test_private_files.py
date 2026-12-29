@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import stat
@@ -219,18 +218,3 @@ finally:
 
     def test_only_the_users_own_folders_are_ever_repaired(self):
         self.assertFalse(pf.repair_access(os.environ.get("SystemRoot", "C:\Windows") + "\System32\drivers"))
-
-    def test_a_profile_that_was_locked_loads(self):
-        from strata_control import profiles
-        os.environ["STRATA_PROFILE_DIR"] = str(self.root / "profiles")
-        self.addCleanup(os.environ.pop, "STRATA_PROFILE_DIR", None)
-        directory = self.root / "profiles"
-        directory.mkdir()
-        run_config = self.root / "strata-x.json"
-        run_config.write_text("{}")
-        (directory / "app-1.json").write_text(json.dumps({"schema": 1, "name": "app-1", "source_config": str(run_config)}))
-        self.lock_out(directory / "app-1.json")
-        try:
-            profiles.load("app-1")
-        except profiles.ProfileError as exc:
-            self.assertNotIn("PermissionError", str(exc))     # any other complaint is the sample's shape, not access

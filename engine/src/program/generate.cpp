@@ -1350,6 +1350,10 @@ void usage() {
                  "                       if that branch is revisited)\n"
                  "  --session-min-free-mib N  --serve: disk space a SAVE must leave free (default 4096; 0 = no check)\n"
                  "  --session-save-reclaim  --serve: reclaim unpinned host caches if SAVE needs RAM (opt-in)\n"
+                 "  --vram-physical      Windows + NVIDIA (opt-in): size VRAM from the card's own free memory (NVML) instead\n"
+                 "                       of Windows' budget for this process, which leaves about 0.8 GiB of an 8 GB card\n"
+                 "                       unused. Only for a card that drives no display (a laptop whose screen is on\n"
+                 "                       the integrated GPU). STRATA_VRAM_FREE=physical does the same\n"
                  "  --vram-elastic       --serve (#533, opt-in, NVIDIA): the expert cache in segments (--vram-segment-mib,\n"
                  "                       default 512), so the command `VRAM <reserve_mib>` (the server's POST /v1/vram) can\n"
                  "                       give VRAM back to other programs between requests and take it back later\n"
@@ -1382,7 +1386,8 @@ void usage() {
                  "  --suffix-draft N     prompt lookup: draft from an earlier repeat of the last N+ tokens of context\n"
                  "                       when it pays (default 3; 0 = MTP only)\n"
                  "  --mtp-max-t M        cap the MTP's windows at M tokens (0 = --spec; longer ones come from suffixes)\n"
-                 "  --lookup-max-t N     prompt-lookup windows up to N (<= 16) tokens (default 12 on one GPU in the 8-row CUDA build, not Metal; 0 = off);\n"
+                 "  --lookup-max-t N     prompt-lookup windows up to N (<= 16) tokens (default 12 on one GPU in the 8-row CUDA build, not Metal; 0 = off;\n"
+                 "                       with --draft dflash2 the default is 0: copies then use the drafter's windows, at most 8);\n"
                  "                       copy-heavy edits gain, each extra window size costs a graph (~20-35 MiB of VRAM)\n"
                  "  --lookup-sizes A,B   the lookup window sizes past the MTP's (default: MTP+1, MTP+2 and N)\n"
                  "  --spec N             the MTP drafter's verify window: how many tokens it proposes per check (setup\n"
@@ -3881,18 +3886,23 @@ static void exit_if_gpu_fatal(const std::string& err) {
         }
         if (fire) exit_gpu_fatal("injected (STRATA_INJECT_FATAL): an illegal memory access was encountered");
     }
+    static const char* const gone[] = {"illegal memory access", "illegal address", "unspecified launch failure", "launch failure",
+                                       "hardware exception", "illegal instruction", "misaligned address", "uncorrectable", "launch timed out",
+                                       "device-side assert", "device lost"};
+    const auto context_gone = [](const std::string& s) {
+        for (const char* w : gone)
+            if (s.find(w) != std::string::npos) return true;
+        return false;
+    };
     const cudaError_t sticky = cudaPeekAtLastError();
     if (sticky != cudaSuccess) {
         // (by the runtime's own text, so that CUDA, HIP and SYCL builds read it the same way)
         const std::string text = cudaGetErrorString(sticky);
-        static const char* const gone[] = {"illegal memory access", "illegal address", "unspecified launch failure", "launch failure",
-                                           "hardware exception", "illegal instruction", "misaligned address", "uncorrectable", "launch timed out",
-                                           "device-side assert"};
-        bool context_gone = false;
-        for (const char* w : gone)
-            if (text.find(w) != std::string::npos) context_gone = true;
-        if (context_gone) exit_gpu_fatal(err.empty() ? std::string(cudaGetErrorString(sticky)) : err);
+        if (context_gone(text)) exit_gpu_fatal(err.empty() ? text : err);
     }
+    // #10775: an error path can have read the runtime's status already.  Such a phrase in `err` says the same: the context is gone, and
+    // the server must start the engine again instead of waiting for one that hangs.
+    if (context_gone(err)) exit_gpu_fatal(err);
 }
 
 namespace {
@@ -4326,6 +4336,7 @@ int main(int argc, char** argv) {
         else if (a == "--no-host-worker") o.no_host_worker = true;
         else if (a == "--no-ple-prefetch") o.no_ple_prefetch = true;
         else if (a == "--coupled-draft") o.coupled_draft = true;
+        else if (a == "--vram-physical") strata::core::set_vram_physical();   // (in this first chain: the second one is at MSVC's C1061 limit)
         else if (a == "--no-coupled-draft") o.coupled_draft = false;
         else parsed = false;
         // The chain continues here in a second statement: one chain of 120+ `else if` passed MSVC's limit of 128
@@ -5454,6 +5465,12 @@ int main(int argc, char** argv) {
 #endif
         o.lookup_max_t = strata::core::default_lookup_max_t(ld);
     }
+    if (const int cap = strata::core::dflash2_lookup_cap(o.draft == "dflash2", o.lookup_max_t, (int) strata::core::Dflash2Drafter::kMaxNew);
+        cap != o.lookup_max_t) {
+        std::fprintf(stderr, "strata generate: --lookup-max-t %d: with --draft dflash2 a window holds at most %d tokens (the drafter's rows)\n",
+                     o.lookup_max_t, cap);
+        o.lookup_max_t = cap;
+    }
     // #6747: STRATA_GDN_SPLIT=1 (the sm_70 table's) holds kVerifyMaxT rows and has no batched commit, so it cannot run a lookup window past
     // kVerifyMaxT: the 12-token default of the 8-row build ended the engine on the first request.  Drop the table's switch, or (a user's own
     // STRATA_GDN_SPLIT=1) clamp the lookup window; never exit.
@@ -6041,7 +6058,7 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "        it is in %s: use that folder as --pack.\n", (pk / "pack").generic_string().c_str());
             else
                 std::fprintf(stderr, "        if this is one of those packs, the folder is incomplete or the wrong one "
-                                     "(setup writes it; run setup again).\n");
+                                     "(docs/RUN.md: how to make the pack).\n");
         }
         strata::kernels::cpu::cpu_require_expert_support();
     } else if (!strata::kernels::cpu::cpu_vnni_ok())
@@ -8861,10 +8878,12 @@ int main(int argc, char** argv) {
                         const size_t card_bytes = dp.totalGlobalMem;
 #endif
                         const int cap = o.draft_cap > 0 ? o.draft_cap : strata::core::dflash2_auto_cap(uma, cc_major, cc_minor, card_bytes);
-                        if (cap > 0 && o.spec > cap) {
+                        // (--lookup-max-t: the cap is the drafter's; a copy window may be longer)
+                        int& widest = o.lookup_max_t > 0 && o.suffix_draft > 0 && o.mtp_max_t > 0 ? o.mtp_max_t : o.spec;
+                        if (cap > 0 && widest > cap) {
                             std::fprintf(stderr, "strata generate: --draft dflash2: windows capped at %d tokens (%s; --draft-cap N changes it)\n", cap,
                                          o.draft_cap > 0 ? "as asked" : "the width measured best on this card");
-                            o.spec = cap;
+                            widest = cap;
                         }
 #if !defined(STRATA_USE_HIP)
                         if (o.draft_cap == 0 && strata::core::dflash2_small_nvidia(true, dp.totalGlobalMem))
@@ -9158,7 +9177,7 @@ int main(int argc, char** argv) {
         const std::string e = strata::core::device_code_error();
         if (!e.empty()) {
             std::fprintf(stderr, "strata generate: this engine has no code for %s (sm_%d%d): %s - rebuild it for this "
-                                 "card (setup does: START-HERE.bat --setup)\n", name, p.major, p.minor, e.c_str());
+                                 "card (vaga\\build.cmd <shape> <cuda_arch>)\n", name, p.major, p.minor, e.c_str());
             return 1;
         }
     }
@@ -10026,7 +10045,7 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "strata generate: no VRAM is left for the expert cache: it needs at least %lld slots "
                                  "(%lld MiB), about %lld MiB more than this card has free. To make room: a smaller "
                                  "--max-context (the session, mostly its KV cache, takes %lld MiB at %lld tokens), "
-                                 "--kv q4_0, the English draft subset (setup --draft-vocab en; the draft head takes "
+                                 "--kv q4_0, a smaller draft vocabulary (--mtp-draft-vocab; the draft head takes "
                                  "%lld MiB now)%s, images on the CPU, or close other programs that use the GPU\n",
                          (long long) min_slots, (long long) ((min_slots * blob) >> 20), (long long) short_mib,
                          (long long) session_mib, (long long) o.max_context, (long long) (mtp_bind >> 20),
@@ -13449,6 +13468,7 @@ int main(int argc, char** argv) {
             borrow_bytes = lend_first >= 0 ? part_bytes(pf_parts[0], lend_first) : 0;
             size_t free_b = 0, total_b = 0;
             cudaMemGetInfo(&free_b, &total_b);
+            free_b = strata::core::sizing_free_bytes(free_b);
             static constexpr int64_t candidates[] = {2048, 1536, 1024, 512};
             for (const int64_t candidate : candidates)
                 if (strata::prefill::Prefill::bytes_needed(g, ss, candidate) + (512ull << 20) <=
@@ -13698,6 +13718,7 @@ int main(int argc, char** argv) {
                     const strata::core::OnDevice on(dev);
                     size_t fb = 0, tb = 0;
                     cudaMemGetInfo(&fb, &tb);
+                    fb = strata::core::sizing_free_bytes(fb);
                     const int64_t need = (int64_t) strata::prefill::Prefill::bytes_needed(g, i == 0 ? ss : stages[i - 1]->ss, c, srcp != nullptr);
                     if (need + kHeadroom > (int64_t) fb) {
                         dev_out = dev < 0 ? 0 : dev; need_out = need; free_out = (int64_t) fb;
@@ -14288,6 +14309,7 @@ int main(int argc, char** argv) {
 #endif
         if (use_df2) {   // DFlash2 in the serve loop: one card or a layer split (taps gathered onto the drafter's card), one request at a time
             std::string why_not;
+            df2.allow_wide(o.lookup_max_t > strata::core::Dflash2Drafter::kRows);
             df2.set_max_drafts((o.mtp_max_t > 0 ? std::min(o.mtp_max_t, o.spec) : o.spec) - 1);   // the widest window - 1: the head and the walk run for that many rows
             df2_offer_head();
             // where the drafter's weights come from: the last stage's card by default (its head rows and embedding path), as the MTP's
@@ -16791,6 +16813,14 @@ int main(int argc, char** argv) {
                 if (!l.empty() && l.back() == '\r') l.pop_back();
                 if (l == "STOP") { st->stop_req.store(true); g_prompt_stop_req.store(true); continue; }
                 std::lock_guard<std::mutex> lk(st->mu);
+                // a STOP read before this request's line is stale; one read after it is for it.  Cleared here, in
+                // order: the main loop cleared it only after popping the line (and a profile save, a VRAM query), so
+                // a STOP the server sent in between was lost and the request ran to max_new.  A BGEN is not cleared
+                // here: in --batch it can be queued while another slot's admission is being stopped
+                if (l.rfind("GEN ", 0) == 0 || l.rfind("GENI ", 0) == 0) {
+                    st->stop_req.store(false);
+                    g_prompt_stop_req.store(false);
+                }
                 st->lines.push_back(std::move(l));
                 st->cv.notify_one();
             }
@@ -16843,7 +16873,7 @@ int main(int argc, char** argv) {
             size_t free_b = 0, total_b = 0;
             cudaMemGetInfo(&free_b, &total_b);
             // STRATA_VRAM_FREE=device: the whole card's figure when it is the smaller one (the same value otherwise)
-            free_b = std::min(free_b, strata::core::device_free_bytes());
+            free_b = std::min(strata::core::sizing_free_bytes(free_b), strata::core::device_free_bytes());
             // below ~256 MiB a later allocation (a first-used window's buffers, the desktop, another program) can make
             // the driver page GPU memory, and a verify graph spinning on a host flag then never finishes
             const int64_t free_mib = (int64_t) (free_b >> 20);
@@ -16940,6 +16970,7 @@ int main(int argc, char** argv) {
         {
             size_t free_b = 0, total_b = 0;
             cudaMemGetInfo(&free_b, &total_b);
+            free_b = strata::core::sizing_free_bytes(free_b);
             // "Experts in VRAM" is every tier, not one card's.  This used to report `xcache` alone, so a layer split
             // showed CUDA0's cache as if it were the whole GPU's: a 4-GPU 256K run read 3327 experts when the four
             // cards held 13320, and the Monitor tab was wrong by 4x for every multi-GPU config.  The tiers are
@@ -17433,6 +17464,7 @@ int main(int argc, char** argv) {
                 const strata::core::OnDevice on(cd.dev);
                 size_t fb = 0, tb = 0;
                 cudaMemGetInfo(&fb, &tb);
+                fb = strata::core::sizing_free_bytes(fb);
                 const int64_t mapped = cd.c->mapped_bytes();
                 if ((int64_t) fb < want_free) {
                     const int64_t floor_slots = std::min<int64_t>(cd.c->full_slots(),
@@ -17486,6 +17518,7 @@ int main(int argc, char** argv) {
             relend();
             res_upload();
             cudaMemGetInfo(&free_b, &total_b);
+            free_b = strata::core::sizing_free_bytes(free_b);
             long long sum_slots = 0, sum_full = 0;
             int64_t sum_mapped = 0, sum_bytes = 0;
             std::string card_detail;
@@ -17494,6 +17527,7 @@ int main(int argc, char** argv) {
                 const strata::core::OnDevice on(cd.dev);
                 size_t f2 = 0, t2 = 0;
                 cudaMemGetInfo(&f2, &t2);
+                f2 = strata::core::sizing_free_bytes(f2);
                 sum_slots += cd.c->slots();
                 sum_full += cd.c->full_slots();
                 sum_mapped += cd.c->mapped_bytes();
@@ -19316,7 +19350,7 @@ int main(int argc, char** argv) {
                 size_t vf_b = 0, vt_b = 0;
                 if (cudaMemGetInfo(&vf_b, &vt_b) == cudaSuccess) {
                     // the same figure as the start-up line's: the smaller of the runtime's and the card's own (strata/core/device.hpp)
-                    const int64_t vf = (int64_t) (std::min(vf_b, strata::core::device_free_bytes()) >> 20);
+                    const int64_t vf = (int64_t) (std::min(strata::core::sizing_free_bytes(vf_b), strata::core::device_free_bytes()) >> 20);
                     g_req_vram_free_mib.store(vf);
                     static int64_t low_said_at = INT64_MAX;
                     static bool uma_said = false;
@@ -19348,8 +19382,20 @@ int main(int argc, char** argv) {
                     }
                 }
             }
-            stop_req.store(false);   // a STOP that arrived between requests is stale
-            g_prompt_stop_req.store(false);   // the prompt read's cancel flag resets with it (#962/#3675)
+            // a STOP that arrived between requests is stale.  A GEN / GENI line had it cleared as it was queued (one
+            // sent after it is for it); a BGEN (admit_slot set) and every other line are cleared here as before, unless
+            // a GEN / GENI already waits behind this line (SAVE, GEN, STOP all read before SAVE is handled): its STOP is
+            // then in the flags.  Checked and cleared under the reader's lock, so a GEN it queues now is seen or comes after
+            {
+                std::lock_guard<std::mutex> lk(in_mu);
+                bool gen_waits = false;
+                for (const std::string& q : in_lines)
+                    if (q.rfind("GEN ", 0) == 0 || q.rfind("GENI ", 0) == 0) { gen_waits = true; break; }
+                if (!gen_waits && (admit_slot >= 0 || (line.rfind("GEN ", 0) != 0 && line.rfind("GENI ", 0) != 0))) {
+                    stop_req.store(false);
+                    g_prompt_stop_req.store(false);   // the prompt read's cancel flag resets with it (#962/#3675)
+                }
+            }
             err.clear();
             // Disk sessions: SAVE <path> | RESTORE <path>, between requests (the path runs to the end of the line,
             // UTF-8).  The file holds what a parked conversation holds (conversation_file.hpp).  Answers: SAVED /
@@ -20504,7 +20550,7 @@ int main(int argc, char** argv) {
                         sampled = false;   // no sample: the restore goes ahead as it always did
                         break;
                     }
-                    restore_free.push_back((uint64_t) fb);
+                    restore_free.push_back((uint64_t) strata::core::sizing_free_bytes(fb));
                     restore_ready.push_back(strata::core::conversation_copy_stream_ready(cur) ? 1 : 0);
                 }
                 if (sampled &&
@@ -20844,8 +20890,18 @@ int main(int argc, char** argv) {
             if (borrow) {
                 const auto t0 = Clock::now();
                 const strata::core::SavedConversation* donor = conversations.find(parked.serial);   // still parked
-                if (donor == nullptr ||
-                    strata::core::conversation_snapshot_restore_prefix(*donor, parked.tokens, ss, g,
+                // #7648: the donor can be dropped between the check above and this line - the outgoing conversation's
+                // park drops the copies this request supersedes (drop_superseded), and only one of that park's paths
+                // guards this one (borrow && !keep_branch && park_worth).  That first check already treats a donor that
+                // is not there as a miss ("cannot borrow from a parked conversation (gone)"); this second decision
+                // point now agrees with it - it used to ask the restore of a nullptr donor, which ended the engine.
+                if (donor == nullptr) {
+                    std::fprintf(stderr, "strata serve: conversation cache: cannot borrow from a parked conversation "
+                                         "(gone); prefilling plainly\n");
+                    borrow = false;
+                    err.clear();
+                } else {
+                if (strata::core::conversation_snapshot_restore_prefix(*donor, parked.tokens, ss, g,
                                                                        use_mtp ? &mtp.kv_state() : nullptr, err) !=
                         strata::core::ConversationRestore::restored) {
                     // validated above and guarded while parking: a failure here is fatal, as for a whole restore
@@ -20871,6 +20927,7 @@ int main(int argc, char** argv) {
                              "conversation, which stays parked, in %.1f ms; parked=%zu bytes=%zu borrowed=%zu\n",
                              (long long) resume, std::chrono::duration<double, std::milli>(Clock::now() - t0).count(),
                              conversations.size(), conversations.bytes(), conversations.borrowed());
+                }
             }
             if (incoming) {
                 const auto t0 = swapped_parked ? swap_t0 : Clock::now();
@@ -22494,6 +22551,7 @@ int main(int argc, char** argv) {
                 err.clear();
                 const bool win = windows_ok(at, to);
                 if (win && !refill(err)) {
+                    exit_if_gpu_fatal(err);
                     std::printf("ERR refilling a lent slot failed: %s\n", err.c_str());
                     return 1;
                 }
@@ -22502,6 +22560,7 @@ int main(int argc, char** argv) {
                 const int64_t plan_lend = resume_plan.chunk > 0 && at == resume_plan_at && to == resume_plan_end
                                               ? resume_plan.lend : 0;
                 if (!win && !lend(to - at, err, plan_lend)) {
+                    exit_if_gpu_fatal(err);
                     std::printf("ERR lending the prompt path its slots failed: %s\n", err.c_str());
                     return 1;
                 }
@@ -22533,6 +22592,7 @@ int main(int argc, char** argv) {
                 }
                 if (!sp_ok) {
                     if (yielded_at < 0 && (batch_fatal || !stop_req.load())) {
+                        exit_if_gpu_fatal(err);
                         std::fprintf(stderr, "strata serve: %s\n", err.c_str());
                         std::printf("ERR %s\n", err.c_str());
                         // #224: a CUDA fault (an illegal address) poisons the context for the whole process, and
@@ -23580,23 +23640,37 @@ int main(int argc, char** argv) {
             auto draft_df2 = [&](int a_) -> bool {
                 int32_t dd[strata::core::Dflash2Drafter::kDrafts];
                 float pp[strata::core::Dflash2Drafter::kDrafts];
+                // The PLE rows of the next window's tokens are read ahead (as the MTP's draft does): those of the committed token before the
+                // drafter runs, and after it those of the tokens that the round's own rules will take.  The window waits for the rows of its
+                // tokens only (PleTable::gather_batch), so a wrong guess here costs a read and never a value.
+                const bool read_ahead = ss.ple.ready() && ss.ple.table != nullptr;
+                int32_t prev[2] = {ss.ple_prev[0], ss.ple_prev[1]};
+                auto pf = [&](int32_t tok) {
+                    uint32_t rows16[strata::kernels::PLE_N_HEADS];
+                    strata::kernels::ngram_rows(&tok, prev, 1, ss.ple.consts, rows16);
+                    prev[0] = prev[1];
+                    prev[1] = tok;
+                    ss.ple.table->prefetch_rows(rows16);
+                };
+                if (read_ahead) pf(outv[(size_t) a_]);
                 const float* tp = df2_win_taps(a_ + 1, err);
                 if (tp == nullptr || !df2.draft(tp, a_ + 1, p, outv[(size_t) a_], dd, pp, err)) return false;
                 for (size_t i = 0; i < drafts.size() && i < (size_t) strata::core::Dflash2Drafter::kDrafts; ++i) { drafts[i] = dd[i]; dprob[i] = pp[i]; }
-                if (ss.ple.ready() && ss.ple.table != nullptr) {   // the PLE rows of the next window's tokens, read ahead (as the MTP's draft does)
-                    int n_pf = 0;
-                    const int cap = std::min<int>(S_mtp, (int) drafts.size() + 1);
-                    for (int t = 1; t < cap && (req_spec_min_p <= 0.0 || dprob[(size_t) t - 1] >= (float) req_spec_min_p); ++t) ++n_pf;
-                    int32_t prev[2] = {ss.ple_prev[0], ss.ple_prev[1]};
-                    auto pf = [&](int32_t tok) {
-                        uint32_t rows16[strata::kernels::PLE_N_HEADS];
-                        strata::kernels::ngram_rows(&tok, prev, 1, ss.ple.consts, rows16);
-                        prev[0] = prev[1];
-                        prev[1] = tok;
-                        ss.ple.table->prefetch_rows(rows16);
-                    };
-                    pf(outv[(size_t) a_]);
-                    for (int i = 0; i < n_pf; ++i) pf(drafts[(size_t) i]);
+                if (read_ahead) {
+                    strata::spec::WindowRuleIn wr;
+                    wr.draft_on = wr.df2_active = true;
+                    wr.cap = wr.start = std::min<int>(S_mtp, (int) drafts.size() + 1);
+                    wr.spec_min_p = req_spec_min_p; wr.draft_conf = o.draft_conf; wr.dprob = dprob.data();
+                    int T_next = strata::spec::choose_window(wr);
+                    const int32_t* next = drafts.data();
+                    if (o.suffix_draft > 0 && !dc_learning) {   // a copy of earlier text (prompt lookup) where the first guess agrees
+                        const int k = sfx.propose(S_look - 1, sbuf.data());
+                        if (k > 0 && sbuf[0] == drafts[0]) {
+                            const strata::spec::DraftPolicy::Pick pk = policy.choose(T_next, k, sfx.last_match());
+                            if (pk.lookup && pk.t - 1 <= (int) sbuf.size()) { T_next = pk.t; next = sbuf.data(); }
+                        }
+                    }
+                    for (int i = 0; i + 1 < T_next; ++i) pf(next[i]);
                 }
                 return true;
             };
@@ -23839,6 +23913,11 @@ int main(int argc, char** argv) {
                 // from it.  One flag read per window; a request that ends by its cap or EOS never sets the flag.
                 if (stop_skip && stop_req.load() &&
                     strata::core::serve_skip_stopped_window(true, true, merged, first_window, ver.commit_deferred())) {
+                    if (!ver.drop_window(err)) {
+                        exit_if_gpu_fatal(err);
+                        std::printf("ERR %s\n", err.c_str());
+                        return 1;
+                    }
                     finish = "cancel";
                     break;
                 }
@@ -25803,11 +25882,21 @@ int main(int argc, char** argv) {
                 if (wait_commit_first && !ver.wait_commit(err)) return false;
                 int32_t dd[strata::core::Dflash2Drafter::kDrafts];
                 float pp[strata::core::Dflash2Drafter::kDrafts];
+                // what the MTP does while it drafts: the PLE rows of the tokens the next window will hold are read ahead
+                // (the window's gather would otherwise wait for them: 1.8 ms a round on strix), the committed token's before the drafter runs
+                const bool read_ahead = ss.ple.ready() && ss.ple.table != nullptr;
+                int32_t prev[2] = {ss.ple_prev[0], ss.ple_prev[1]};
+                auto pf = [&](int32_t tok) {
+                    uint32_t rows16[strata::kernels::PLE_N_HEADS];
+                    strata::kernels::ngram_rows(&tok, prev, 1, ss.ple.consts, rows16);
+                    prev[0] = prev[1];
+                    prev[1] = tok;
+                    ss.ple.table->prefetch_rows(rows16);
+                };
+                if (read_ahead) pf(outv[(size_t) a_]);
                 if (!df2.draft(ver.tap_dev(), a_ + 1, p, outv[(size_t) a_], dd, pp, err)) return false;
                 for (size_t i = 0; i < drafts.size() && i < (size_t) strata::core::Dflash2Drafter::kDrafts; ++i) { drafts[i] = dd[i]; dprob[i] = pp[i]; }
-                // what the MTP does while it drafts: the PLE rows of the tokens the next window will hold are read ahead
-                // (the window's gather would otherwise wait for them: 1.8 ms a round on strix)
-                if (ss.ple.ready() && ss.ple.table != nullptr) {
+                if (read_ahead) {
                     int n_pf = 0;
                     const int cap = std::min<int>(S_mtp, (int) drafts.size() + 1);
                     double chain = 1.0;
@@ -25816,15 +25905,6 @@ int main(int argc, char** argv) {
                         else if (o.spec_min_p > 0.0 && dprob[(size_t) t - 1] < (float) o.spec_min_p) break;
                         ++n_pf;
                     }
-                    int32_t prev[2] = {ss.ple_prev[0], ss.ple_prev[1]};
-                    auto pf = [&](int32_t tok) {
-                        uint32_t rows16[strata::kernels::PLE_N_HEADS];
-                        strata::kernels::ngram_rows(&tok, prev, 1, ss.ple.consts, rows16);
-                        prev[0] = prev[1];
-                        prev[1] = tok;
-                        ss.ple.table->prefetch_rows(rows16);
-                    };
-                    pf(outv[(size_t) a_]);
                     for (int i = 0; i < n_pf; ++i) pf(drafts[(size_t) i]);
                 }
                 return true;

@@ -15,7 +15,6 @@ from pathlib import Path
 from unittest import mock
 
 import serve.server as server
-from strata_cli.launch import runner as R
 
 ALLOC = "ggml_backend_cuda_buffer_type_alloc_buffer: allocating 865.48 MiB on device 0: cudaMalloc failed: out of memory"
 NOTE = ("Pictures are read on the processor, which is slower: graphics card 2 has no room for the picture reader "
@@ -78,7 +77,8 @@ class Fallback(unittest.TestCase):
     def script(self, body):
         path = Path(self.tmp.name) / ("reader%d.py" % len(list(Path(self.tmp.name).glob("reader*.py"))))
         path.write_text("import os, sys, time\n" + textwrap.dedent(body), encoding="utf-8")
-        return [sys.executable, "-u", str(path)]
+        # (the python.exe of a venv on Windows starts a second process, which has the log open for a moment after a kill)
+        return [getattr(sys, "_base_executable", None) or sys.executable, "-u", str(path)]
 
     def vision(self, gpu_body, cpu_body, env=None):
         path = Path(self.tmp.name) / "engine.log"
@@ -197,32 +197,6 @@ class Fallback(unittest.TestCase):
         v.close = lambda: None
         v.unload()
         self.assertIsNone(v.cpu_note)
-
-
-class ShownInTheSummary(unittest.TestCase):
-    def runner(self):
-        r = R.Runner.__new__(R.Runner)
-        r.notices, r.events = [], []
-        r.emit = lambda stage, text, pct=None, level="info", **data: r.events.append((stage, text, level))
-        return r
-
-    def test_the_note_from_the_server_is_a_notice_and_an_event(self):
-        r = self.runner()
-        r.report_vision({"vision_note": NOTE})
-        self.assertEqual(r.notices, [NOTE])
-        self.assertEqual(r.events, [("start", NOTE, "warn")])
-
-    def test_it_is_said_once(self):
-        r = self.runner()
-        r.report_vision({"vision_note": NOTE})
-        r.report_vision({"vision_note": NOTE})
-        self.assertEqual(len(r.notices), 1)
-
-    def test_no_note_no_line(self):
-        r = self.runner()
-        r.report_vision({})
-        r.report_vision({"vision_note": None})
-        self.assertEqual((r.notices, r.events), ([], []))
 
 
 if __name__ == "__main__":

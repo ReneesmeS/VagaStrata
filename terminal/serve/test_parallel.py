@@ -4,6 +4,7 @@ A fake engine (a Python script speaking the engine's GEN / BGEN / BT / BDONE / B
 real StrataEngine and Service, so the server's side is tested without a GPU: requests up to N run at once, more
 wait for a slot, /metrics shows the slots, each request's history row is its own, and a conversation's next turn
 goes back to the slot that holds it."""
+import http.client
 import json
 import os
 import sys
@@ -19,8 +20,6 @@ from unittest import mock
 from serve.frontend import ChatTemplate
 from serve import server
 from serve.server import ByteTokenizer, Service, StrataEngine, engine_args, parallel_args, serve
-from strata_cli import bench
-from strata_cli.client import Endpoint
 
 # The fake engine: one token every STEP seconds per active slot (a "window" serves every active slot at once);
 # GEN (solo) streams T lines; BGEN reads the prompt (one T line, DONE), answers BADM and continues in the slot.
@@ -33,6 +32,7 @@ fail = "--fail-window" in args
 groups = int(args[args.index("--says-groups") + 1]) if "--says-groups" in args else 0   # INFO batch_groups=G (--batch-groups auto)        # #997: the first window over two slots fails
 STEP = 0.02
 CH = 32
+SLOW = "--slow-read" in args      # each piece of a prompt takes four times as long
 BDONE_MS = " 0.0" if "--zero-bdone-ms" in args else " 1.0"
 # --slotread: INFO slot_read=1, and a BGEN ... slot_read=1 whose prompt continues what its slot holds is read in the
 # slot: DONE (0 generated) and BADM <slot> 1 at once, every token of the reply a BT, BDONE ... read=<ms>
@@ -56,12 +56,10 @@ if "--fake-stage-plan" in args:
     print("strata serve: layer split: layers 0-11 (CUDA0), 12-23 (CUDA1), 24-35 (CUDA2), "
           "36-47 (CUDA3), one hand-off per window", file=sys.stderr, flush=True)
 print("READY 4096 stop", flush=True)
-LONG = list(b"LONGREPLY")
 def continued(ids):        # (the whole reply, how much of it the prompt already ends with: a request continued)
     ids = [int(x) for x in ids]
-    long_one = any(ids[i:i + len(LONG)] == LONG for i in range(len(ids))) or \
-        b"Cancellation benchmark:" in bytes(int(x) & 255 for x in ids)
-    R = list(b"ok, " + b"la " * 15 + b"done." if long_one else b"ok, done.") + [257]
+    text = bytes(x & 255 for x in ids)
+    R = list(b"ok, " + b"la " * (40 if b"VERYLONG" in text else 15 if b"LONGREPLY" in text else 0) + b"done.") + [257]
     return R, max(k for k in range(len(R)) if k == 0 or ids[-k:] == R[:k])
 def reply(ids):            # the rest of the reply after what the prompt already ends with
     R, k = continued(ids)
@@ -169,6 +167,8 @@ while True:
         given = None
         for q in range(CH, len(ids) - 1, CH):
             time.sleep(STEP / 2)
+            if SLOW:
+                time.sleep(STEP * 1.5)
             if (q // CH) % PPK:   # --pp-every K: a PP line and a boundary every K chunks (the pipelined groups' pieces)
                 continue
             print(f"PP {q} {len(ids)} 1 1", flush=True)
@@ -264,76 +264,39 @@ class ParallelArgs(unittest.TestCase):
         self.assertEqual(args[-2:], ["--batch", "2"])
 
 
-class DFlash2ChosenWithRequests(unittest.TestCase):
-    """Owner 2026-11-03: the person's own choice wins. DFlash2 chosen by name + a number of requests = `--draft dflash2 --draft-fallback none --batch N` (the engine runs a
-    drafter per request); DFlash2 alone = one request; Auto and the MTP are as they were. Nothing is started: the arguments the server builds."""
+class DrafterWithRequests(unittest.TestCase):
+    """The drafter's options of the run config stay as they are written, also with several requests at once; "parallel" adds --batch N."""
 
-    BASE = ["--pack", "/d/packs/x", "--native", "/m/x.gguf", "--mtp", "/d/mtp/rt", "--spec", "4", "--spec-min-p", "0.5", "--batch-mtp"]
+    DF2 = ["--pack", "/d/packs/x", "--native", "/m/x.gguf", "--draft", "dflash2", "--draft-model", "/d/p.pack", "--draft-fallback", "none", "--spec", "8"]
+    LAYER = ["--pack", "/d/packs/x", "--native", "/m/x.gguf", "--mtp", "/d/mtp/rt", "--spec", "4", "--spec-min-p", "0.5", "--batch-mtp"]
 
-    def build(self, **cfg):
+    def build(self, args, **cfg):
         import contextlib
         import io
-        from strata_control import drafting
-        shaped = {"model_name": "qwen3.8-flash-next-gyro-gyro-s", "args": list(self.BASE), **cfg}
-        patches = (mock.patch.object(drafting, "detect_hardware", return_value=("cuda", ["sm_120"])), mock.patch.object(drafting, "pack_ready", return_value=True),
-                   mock.patch.object(drafting, "vocab_path", return_value=Path("/d/draft_vocab.bin")), mock.patch.object(drafting, "mtp_ready", return_value=True),
-                   mock.patch("serve.server.drafting_vram_mib", return_value=None), contextlib.redirect_stdout(io.StringIO()))
-        with contextlib.ExitStack() as stack:
-            for patch in patches:
-                stack.enter_context(patch)
-            args = engine_args(shaped, None)
-        return args, drafting.take_note()
+        with mock.patch("serve.server.one_card_vram_mib", return_value=None), contextlib.redirect_stdout(io.StringIO()):
+            return engine_args({"model_name": "m", "args": list(args), **cfg}, None)
 
-    def value(self, args, flag):
-        return args[args.index(flag) + 1] if flag in args else None
+    def test_parallel_adds_only_the_number_of_requests(self):
+        for args in (self.DF2, self.LAYER):
+            for n in (2, 4, 8):
+                self.assertEqual(self.build(args, parallel=n), [*args, "--batch", str(n)], n)
+            for extra in ({}, {"parallel": 1}):
+                self.assertEqual(self.build(args, **extra), args, extra)
 
-    def test_dflash2_by_name_with_a_number_of_requests_runs_dflash2_with_that_many(self):
-        for n in (2, 4, 8):
-            args, note = self.build(drafting="dflash2", parallel=n)
-            self.assertEqual((self.value(args, "--draft"), self.value(args, "--draft-fallback"), self.value(args, "--batch")), ("dflash2", "none", str(n)), n)
-            self.assertNotIn("--mtp", args)
-            self.assertNotIn("--batch-mtp", args)
-            self.assertEqual(note, "", "no 'isn't available in this mode' line where DFlash2 now runs")
+    def test_a_number_in_the_arguments_stays(self):
+        args = [*self.DF2, "--batch", "4"]
+        self.assertEqual(self.build(args), args)
 
-    def test_the_number_in_the_saved_arguments_is_the_same_word(self):
-        args, note = self.build(drafting="dflash2", args=[*self.BASE, "--batch", "4"])
-        self.assertEqual((self.value(args, "--draft"), self.value(args, "--batch"), args.count("--batch")), ("dflash2", "4", 1))
-        self.assertEqual(note, "")
+    def test_a_layer_split_keeps_the_drafter_too(self):
+        args = self.build(self.DF2, parallel=4, gpu=[0, 1])
+        self.assertEqual(args[:len(self.DF2)], self.DF2)
+        self.assertEqual((args[args.index("--batch") + 1], "--layer-split" in args), ("4", True))
 
-    def test_dflash2_by_name_without_a_number_is_one_request(self):
-        for extra in ({}, {"parallel": 1}):
-            args, note = self.build(drafting="dflash2", **extra)
-            self.assertEqual(self.value(args, "--draft"), "dflash2", extra)
-            self.assertNotIn("--batch", args)
-            self.assertEqual(note, "")
-
-    def test_auto_with_several_requests_keeps_the_mtp(self):
-        args, note = self.build(parallel=4)
-        self.assertNotIn("--draft", args)
-        self.assertEqual((self.value(args, "--mtp"), self.value(args, "--batch")), ("/d/mtp/rt", "4"))
-        self.assertEqual(note, "DFlash2 isn't available in this mode")
-        args, note = self.build(drafting="auto", parallel=4)
-        self.assertNotIn("--draft", args)
-
-    def test_the_mtp_by_name_is_unchanged(self):
-        args, note = self.build(drafting="mtp", parallel=4)
-        self.assertNotIn("--draft", args)
-        self.assertEqual((self.value(args, "--mtp"), self.value(args, "--batch"), note), ("/d/mtp/rt", "4", ""))
-
-    def test_a_layer_split_runs_it_too(self):
-        args, note = self.build(drafting="dflash2", parallel=4, gpu=[0, 1])
-        self.assertEqual((self.value(args, "--draft"), self.value(args, "--batch"), "--layer-split" in args, note), ("dflash2", "4", True, ""))
-        args, note = self.build(parallel=4, gpu=[0, 1])
-        self.assertNotIn("--draft", args)                    # Auto: still the MTP for several requests
-
-    def test_the_all_cards_split_engine_run_config_keeps_its_dflash2_flags_and_the_persons_lanes(self):
-        split = ["--native", "/m/x.gguf", "--draft", "dflash2", "--draft-model", "/d/p.pack", "--draft-vocab", "/e/draft_vocab_en.bin", "--max-context", "131072",
-                 "--spec", "6", "--lookup", "15", "--conversation-cache-mib", "4096", "--batch", "6"]
-        args, note = self.build(args=list(split), drafting="dflash2", split_engine_note="Using the all-cards split engine on 2 cards.", gpu=[0, 1], parallel=3)
-        self.assertEqual(args[:len(split) - 2], split[:-2], "nothing added or taken out")
-        self.assertEqual((self.value(args, "--batch"), "--mtp" in args, "--draft-fallback" in args, note), ("3", False, False, ""))
-        args, _ = self.build(args=list(split), drafting="dflash2", split_engine_note="x", gpu=[0, 1])
-        self.assertEqual(self.value(args, "--batch"), "6")
+    def test_the_all_cards_split_engine_run_config_keeps_the_persons_lanes(self):
+        split = ["--native", "/m/x.gguf", "--draft", "dflash2", "--draft-model", "/d/p.pack", "--max-context", "131072", "--spec", "6", "--batch", "6"]
+        note = {"split_engine_note": "Using the all-cards split engine on 2 cards.", "gpu": [0, 1]}
+        self.assertEqual(self.build(split, parallel=3, **note)[:len(split)], [*split[:-1], "3"])
+        self.assertEqual(self.build(split, **note)[:len(split)], split)
 
 
 class PickSlot(unittest.TestCase):
@@ -343,7 +306,6 @@ class PickSlot(unittest.TestCase):
         e.slot_order = list(range(n))
         e.slot_busy = [False] * n
         e.slot_held = [[] for _ in range(n)]
-        e.slot_prompt = [[] for _ in range(n)]     # a real engine sets it at start and _slot_prefix reads it (this lazy fixture lacked it)
         e.slot_used = [0.0] * n
         e.slot_live = [None] * n
         e.slot_group = [0] * n
@@ -363,72 +325,13 @@ class PickSlot(unittest.TestCase):
         e.slot_busy = [False] * 3
         self.assertEqual(e.pick_slot([1, 2, 3]), 1)                 # a held prompt is never the WHOLE prompt
 
-    # Inkling-2-Mini with its DSpark drafter: the drafter exists only for slot 0, so a lone request drafts only there (GRID, Olares: 1 slot 152 tok/s, 2 or 3 slots 85,
-    # the speed of drafting off, because pick_slot sent the lone request to the slot with the longest held start or to the one used longest ago)
-    def inkling(self, n, drafting="dspark"):
-        e = self.engine(n)
-        e.inkling_engine = True
-        e.info = {"drafting": drafting}
-        return e
-
-    def test_slot_zero_is_taken_when_nothing_worth_keeping_is_held(self):
-        e = self.inkling(3)
+    def test_the_empty_slot_first_and_a_short_held_start_counts(self):
+        e = self.engine(3)
         e.slot_held = [[9, 9], [], [5, 5]]
-        e.slot_used = [9.0, 0.0, 1.0]                               # slot 1 is empty and slot 2 used longest ago: the old order would take slot 1
-        self.assertEqual(e.pick_slot([7, 8]), 0)
-        e.slot_busy[0] = True                                       # slot 0 busy: the old order, nothing else changes
+        e.slot_used = [9.0, 0.0, 1.0]
         self.assertEqual(e.pick_slot([7, 8]), 1)
-        e.slot_busy[0] = False
-        e.slot_held = [[1] * 5000, [], []]                          # slot 0 itself holds the longest start: it keeps it
-        self.assertEqual(e.pick_slot([1] * 5000 + [2]), 0)
-
-    def test_a_real_conversation_keeps_its_slot_a_short_one_does_not(self):
-        n = StrataEngine.SLOT0_PREFIX_MAX
-        e = self.inkling(3)
-        e.slot_held = [[], [], list(range(1, n + 100))]             # a held start of n + 99 tokens in slot 2
-        self.assertEqual(e.pick_slot(list(range(1, n + 100)) + [7]), 2)
-        e.slot_held = [[], [], list(range(1, n - 10))]              # n - 11 tokens: re-prefilling that costs well under a second
-        self.assertEqual(e.pick_slot(list(range(1, n - 10)) + [7]), 0)
-        self.assertEqual(n, 512)
-
-    def test_a_long_chat_in_slot_zero_is_kept_from_a_cold_request_while_another_slot_is_free(self):
-        # #7226: the drafter's preference for slot 0 gave way only for a conversation that continued the request, so a cold request (of any size)
-        # wiped the long chat in slot 0 although slot 1 was empty.  STRATA_INKLING_KEEP_CHATS=0 brings the old rule back.
-        big = StrataEngine.SIDE_REQUEST_MIN
-        for env, want_cold in (({}, 1), ({"STRATA_INKLING_KEEP_CHATS": "0"}, 0), ({"STRATA_INKLING_KEEP_CHATS": "off"}, 0), ({"STRATA_INKLING_KEEP_CHATS": "1"}, 1)):
-            with self.subTest(env=env), mock.patch.dict("os.environ", env):
-                if not env:
-                    os.environ.pop("STRATA_INKLING_KEEP_CHATS", None)
-                e = self.inkling(3)
-                e.slot_held = [[1] * big, [], []]
-                e.slot_used = [time.time(), 0.0, 1.0]                                  # the chat in slot 0 was used just now
-                self.assertEqual(e.pick_slot([7, 8]), want_cold)                       # a short cold request
-                self.assertEqual(e.pick_slot([7] * 5000), want_cold)                   # a large cold request
-                self.assertEqual(e.pick_slot([1] * big + [2]), 0)                      # the chat's own next turn keeps slot 0
-                e.slot_held = [[1] * (big - 1), [], []]                                # a chat under SIDE_REQUEST_MIN is not worth keeping
-                self.assertEqual(e.pick_slot([7, 8]), 0)
-                e.slot_held = [[1] * big, [], []]
-                e.slot_busy[1] = e.slot_busy[2] = True                                 # no other slot free: slot 0 as before
-                self.assertEqual(e.pick_slot([7, 8]), 0)
-                e.slot_busy = [False] * 3
-                e.slot_used[0] = time.time() - StrataEngine.KEEP_IDLE_S - 60           # a chat nobody has used for a long time is not kept: the lone client
-                self.assertEqual(e.pick_slot([7, 8]), 0)                               # that starts a new conversation drafts in slot 0, as in 0.2.22
-
-    def test_the_keep_switch_is_on_unless_it_is_set_to_zero(self):
-        for val, want in ((None, True), ("", True), ("1", True), ("0", False), ("false", False), ("No", False), ("off", False)):
-            with self.subTest(val=val), mock.patch.dict("os.environ", {} if val is None else {"STRATA_INKLING_KEEP_CHATS": val}):
-                if val is None:
-                    os.environ.pop("STRATA_INKLING_KEEP_CHATS", None)
-                self.assertEqual(StrataEngine.inkling_keep_chats(), want)
-
-    def test_nothing_changes_without_the_drafter_or_for_another_engine(self):
-        for make in (lambda: self.engine(3), lambda: self.inkling(3, "off")):
-            e = make()
-            e.slot_held = [[9, 9], [], [5, 5]]
-            e.slot_used = [9.0, 0.0, 1.0]
-            self.assertEqual(e.pick_slot([7, 8]), 1)                # the empty slot first, as before
-            e.slot_held = [[], [], [1] * 20]
-            self.assertEqual(e.pick_slot([1] * 20 + [2]), 2)        # the held start, as before (also a short one)
+        e.slot_held = [[], [], [1] * 20]
+        self.assertEqual(e.pick_slot([1] * 20 + [2]), 2)
 
     def test_a_rewritten_next_turn_goes_to_the_slot_of_its_chat(self):
         # #2518: two chats in two slots; each next turn renders the history again but not the reply it decoded or the
@@ -973,53 +876,6 @@ class ParallelService(FakeEngineCase):
                 self.engine.slot_cv.notify_all()
         self.assertEqual(self.chat("slot freed")["choices"][0]["message"]["content"], "ok, done.")
 
-    def test_benchmark_overload_suite_preserves_batch_recovery(self):
-        self.start(2)
-        self.svc.max_queue = 0
-        self.svc.queue_timeout_s = 0.15
-        out = Path(self.tmp.name) / "overload"
-        report = bench.run(Endpoint(self.base, None), Endpoint(self.base, None), out,
-                           suite="parallel-overload-v1", concurrency=6)
-        self.assertTrue(report["successful"])
-        overload = report["phases"][1]
-        self.assertEqual(overload["kind"], "overload")
-        self.assertGreater(overload["summary"]["expected_overload"], 0)
-        self.assertEqual(overload["summary"]["failed"], 0)
-        self.assertTrue(report["phases"][2]["passed"])
-        self.assertEqual(self.get("/v1/telemetry")["work"]["admission_reserved"], 0)
-
-    def test_benchmark_cancel_suite_releases_batch_queue_and_slots(self):
-        self.start(2)
-        self.svc.max_queue = 1
-        self.svc.queue_timeout_s = 5
-        out = Path(self.tmp.name) / "cancel"
-        report = bench.run(Endpoint(self.base, None), Endpoint(self.base, None), out,
-                           suite="parallel-cancel-v1", concurrency=2, request_timeout=15)
-        self.assertTrue(report["successful"], bench.format_summary(bench.summary(report)))
-        self.assertEqual([row["kind"] for row in report["phases"]],
-                         ["warmup", "cancel_active", "cancel_queued", "recovery"])
-        self.assertEqual(report["phases"][2]["summary"]["companion_successful"], 2)
-        self.assertEqual(self.get("/v1/telemetry")["work"]["admission_reserved"], 0)
-
-    def test_benchmark_prefill_cancel_observes_progress_and_companion_completion(self):
-        self.start(2)
-        out = Path(self.tmp.name) / "prefill-cancel"
-        report = bench.run(Endpoint(self.base, None), Endpoint(self.base, None), out,
-                           suite="parallel-prefill-cancel-v1", concurrency=2, request_timeout=15)
-        self.assertTrue(report["successful"], bench.format_summary(bench.summary(report)))
-        self.assertEqual([row["kind"] for row in report["phases"]],
-                         ["warmup", "cancel_prefill", "recovery"])
-        phase = report["phases"][1]
-        self.assertTrue(phase["summary"]["prompt_read_seen"])
-        self.assertGreater(phase["requests"][0]["prompt_read_at_close"], 0)
-        self.assertLess(phase["requests"][0]["prompt_read_at_close"],
-                        phase["requests"][0]["prompt_tokens_at_close"])
-        self.assertEqual(phase["summary"]["client_disconnect_delta"], 1)
-        self.assertEqual(phase["summary"]["companion_successful"], 1)
-        self.assertEqual(self.get("/v1/telemetry")["work"]["admission_reserved"], 0)
-        data = (out / "results.json").read_text()
-        self.assertNotIn("Explain how a serving system", data)
-
     def test_telemetry_keeps_engine_waiting_age_visible(self):
         self.start(2)
         self.svc.max_queue = 1
@@ -1087,8 +943,6 @@ class ParallelService(FakeEngineCase):
         self.assertEqual([(row["stage"], row["device_index"], row["layer_start"], row["layer_end"])
                           for row in topology["stages"]],
                          [(0, 2, 0, 11), (1, 0, 12, 23), (2, 3, 24, 35), (3, 1, 36, 47)])
-        clean = Endpoint(self.base).snapshot()
-        self.assertEqual(clean["topology"]["stages"], topology["stages"])
         self.svc.terminal_visibility_order = []
         partial = self.get("/v1/telemetry")
         self.assertFalse(partial["topology"]["resolved"])
@@ -1120,9 +974,8 @@ class ParallelService(FakeEngineCase):
         self.assertEqual(work["batch_sample_windows"], 1)
         self.assertEqual(work["batch_sample_span_s"], 0.02)
         self.assertGreaterEqual(work["batch_sample_age_s"], 0)
-        clean = Endpoint(self.base).snapshot()
-        self.assertEqual(clean["quality"]["batch_window_rows"], "measured")
-        self.assertGreaterEqual(clean["work"]["batch_sample_rows"], 1)
+        self.assertEqual(telemetry["quality"]["batch_window_rows"], "measured")
+        self.assertGreaterEqual(work["batch_sample_rows"], 1)
         self.engine.unload()
         unloaded = self.get("/v1/telemetry")
         self.assertIsNone(unloaded["work"]["effective_rows_window"])
@@ -1141,10 +994,7 @@ class ParallelService(FakeEngineCase):
                 self.fail("fake engine's PSTAT sample did not reach telemetry")
             time.sleep(0.02)
         self.assertEqual(telemetry["work"]["stage_in_flight_us"], [16000, 14000, 12000, 10000])
-        clean = Endpoint(self.base).snapshot()
-        self.assertEqual(clean["quality"]["stage_in_flight"], "measured_host_span")
-        self.assertEqual([row["percent"] for row in clean["work"]["stage_in_flight"]],
-                         [80.0, 70.0, 60.0, 50.0])
+        self.assertEqual(telemetry["work"]["stage_sample_elapsed_us"], 20000)
         self.engine.unload()
         unloaded = self.get("/v1/telemetry")
         self.assertNotIn("stage_in_flight_us", unloaded["work"])
@@ -1235,12 +1085,104 @@ class ParallelService(FakeEngineCase):
                          sorted(len(reply[t]) + 1 for t in texts))
         self.assertTrue(all(isinstance(r.get("first_engine_token_s"), (int, float)) and
                             r["first_engine_token_s"] > 0 for r in self.svc.history))
-        clean = Endpoint(self.base).snapshot()
-        self.assertTrue(all(isinstance(r.get("first_engine_token_s"), (int, float))
-                            for r in clean["recent"][:3]))
+        recent = self.get("/v1/telemetry")["recent"]
+        self.assertEqual(len(recent), 3)
+        self.assertTrue(all(isinstance(r.get("first_engine_token_s"), (int, float)) for r in recent))
         # never more than two in the slots at once (the fake logs how many were active at each admission)
         active = [int(x.split()[3]) for x in self.log.read_text().splitlines() if x.startswith("BGEN")]
         self.assertTrue(all(a <= 1 for a in active), active)
+
+
+class ClientsThatGoAway(FakeEngineCase):
+    """What a request holds comes back when its client closes the connection: the slot, the place in the queue, the reservation. And a server with more requests than
+    it takes refuses some, then serves the next one."""
+
+    def ask(self, text):
+        """A streamed request on a connection of its own: closing it is a client that goes away."""
+        conn = http.client.HTTPConnection("127.0.0.1", self.httpd.server_address[1], timeout=30)
+        self.addCleanup(conn.close)
+        conn.request("POST", "/v1/chat/completions", headers={"Content-Type": "application/json"},
+                     body=json.dumps({"messages": [{"role": "user", "content": text}], "max_tokens": 512, "stream": True, "reasoning_effort": "none"}))
+        return conn
+
+    def until(self, check, what):
+        deadline = time.monotonic() + 15
+        while True:
+            work = self.get("/v1/telemetry")["work"]
+            if check(work):
+                return work
+            if time.monotonic() >= deadline:
+                self.fail(f"not seen: {what}: {work}")
+            time.sleep(0.01)
+
+    def companions(self, n):
+        """n long requests that run beside the one that is given up; -> a function that waits for their replies and counts the words."""
+        replies = []
+        threads = [threading.Thread(target=lambda i=i: replies.append(self.chat(f"VERYLONG {i}", max_tokens=512))) for i in range(n)]
+        [t.start() for t in threads]
+        self.until(lambda w: sum(r["state"] not in ("queued", "waiting") for r in w["requests"]) >= n, f"{n} running requests")
+
+        def wait():
+            [t.join(60) for t in threads]
+            return [r["choices"][0]["message"]["content"].count("la ") for r in replies]
+        return wait
+
+    def gone(self, *client):
+        """Close the connection. Once a reply is open, the socket belongs to the reply."""
+        [x.close() for x in client]
+        self.until(lambda w: w["client_disconnect_cancels"] == 1, "the cancelled request")
+
+    def settled(self):
+        work = self.until(lambda w: w["admission_reserved"] == 0 and w["active"] == 0 and not w["occupied_slots"], "a server with nothing to do")
+        self.assertEqual(work["queue_timeouts"], 0)
+        self.assertEqual(self.chat("after it")["choices"][0]["message"]["content"], "ok, done.")
+
+    def test_a_closed_stream_frees_its_slot(self):
+        self.start(2)
+        conn = self.ask("VERYLONG for nobody")
+        reply = conn.getresponse()
+        self.assertEqual(reply.status, 200)
+        while b'"content": "o' not in (line := reply.readline()):        # the first letter is here: the request runs
+            self.assertTrue(line, "the reply ended early")
+        self.gone(reply, conn)
+        self.settled()
+
+    def test_a_request_that_waits_leaves_the_queue(self):
+        self.start(2)
+        self.svc.max_queue, self.svc.queue_timeout_s = 1, 30
+        replies = self.companions(2)
+        conn = self.ask("short")
+        self.until(lambda w: any(r["state"] in ("queued", "waiting") for r in w["requests"]), "the waiting request")
+        self.gone(conn)
+        self.assertEqual(replies(), [40, 40], "the two others got their whole reply")
+        self.settled()
+
+    def test_a_prompt_that_is_being_read_is_given_up(self):
+        self.start(2, more=("--slow-read",))
+        replies = self.companions(1)
+        conn = self.ask("a long prompt " * 220)
+        self.until(lambda w: any(r["state"] == "reading" and 0 < (r["prompt_read"] or 0) < r["prompt_tokens"] for r in w["requests"]), "a half-read prompt")
+        self.gone(conn)
+        self.assertEqual(replies(), [40])
+        self.settled()
+
+    def test_too_many_requests_are_refused_and_the_next_one_is_served(self):
+        self.start(2)
+        self.svc.max_queue = 0
+        codes = []
+
+        def one(i):
+            try:
+                self.chat(f"VERYLONG {i}", max_tokens=512)
+                codes.append(200)
+            except urllib.error.HTTPError as e:
+                with e:
+                    codes.append(e.code)
+        threads = [threading.Thread(target=one, args=(i,)) for i in range(6)]
+        [t.start() for t in threads]
+        [t.join(60) for t in threads]
+        self.assertEqual((len(codes), set(codes)), (6, {200, 429}))
+        self.settled()
 
 
 class SlotRead(FakeEngineCase):
@@ -1294,7 +1236,6 @@ class SlotRead(FakeEngineCase):
         self.assertEqual(bytes(self.tokens(prompt + reply + list(b" and then?"))[:-1]), b"ok, done.")
         self.assertEqual(self.log.read_text()[before:].split()[0], "GEN")
         self.assertFalse(any(x.endswith(" sr") for x in self.log.read_text().splitlines()))
-
 
 
 class BatchDraftCounters(FakeEngineCase):

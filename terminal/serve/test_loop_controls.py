@@ -37,7 +37,7 @@ class RecordingMockEngine(MockEngine):
 
 
 class LoopSamplingKeysAndValidation(unittest.TestCase):
-    def test_sampling_keys_serialization_and_family_stripping(self):
+    def test_sampling_keys_serialization(self):
         s = {"loop_passes": 1, "loop_cd_omega": 0.5, "loop_cd_thinking": True}
         toks = StrataEngine.sampling_keys(s).split()
         self.assertIn("loop_passes=1", toks)
@@ -51,13 +51,6 @@ class LoopSamplingKeysAndValidation(unittest.TestCase):
 
         # Absent fields emit nothing (backwards-compatible).
         self.assertEqual(StrataEngine.sampling_keys({}), "")
-
-        # Non-Flash-Next engines strip Flash-Next-only loop keys.
-        for kw in ({"hy4": True}, {"inkling": True}):
-            stripped = StrataEngine.sampling_keys(s, **kw)
-            self.assertNotIn("loop_passes", stripped)
-            self.assertNotIn("loop_cd_omega", stripped)
-            self.assertNotIn("loop_cd_thinking", stripped)
 
     def test_check_request_sampling_valid_and_invalid(self):
         req = {"loop_passes": "2", "loop_cd_omega": "0.75", "loop_cd_thinking": True}

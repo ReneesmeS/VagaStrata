@@ -1,23 +1,11 @@
-"""The 0.2.7 speed features and their switches: the contract names, the defaults (Faster long prompts OFF, the other two ON), where each applies, and how the Terminal carries them.
-
-The app (app/host/server/native-settings.mjs SPEED_SWITCHES) and Control (strata_control/speed_switches.py) say the same thing; the last test reads the
-app's table with node and fails when the two differ.  `strata launch` shows the environment entries as rows of its Advanced table and writes them into
-the run config's "env" (`--set STRATA_KVA=1` turns Faster long prompts on); a default launch has none of them.
-"""
+"""The speed switches (strata_control/speed_switches.py): their names, their defaults and where each one applies."""
 from __future__ import annotations
 
 import json
-import shutil
-import subprocess
 import unittest
-from pathlib import Path
 
-from strata_cli.launch import params as P
-from strata_cli.launch import settings as S
-from strata_cli.launch.runner import derive_config
 from strata_control import speed_switches as W
 
-ROOT = Path(__file__).resolve().parents[2]
 
 ENV = {      # what each switch writes outside its default
     "faster_long_prompts": {"STRATA_KVA": "1"},
@@ -155,71 +143,6 @@ class Contract(unittest.TestCase):
         self.assertEqual(W.set_switch({"PATH": "/bin", "STRATA_KVA": "0"}, "faster_long_prompts", False), {"PATH": "/bin"}, "choosing Off cleans it up")
 
 
-class Terminal(unittest.TestCase):
-    """`strata launch`: the run config a launch writes."""
-
-    def config(self, base, extra=None):
-        return derive_config(base, S.LaunchSettings(extra=extra or {}), bool_flags=frozenset())
-
-    def test_a_default_launch_has_none_of_the_new_entries(self):
-        for base in (QWEN,):
-            env = self.config(base).get("env") or {}
-            for name in W.env_names():
-                self.assertNotIn(name, env, name)
-            self.assertEqual(env, base["env"], "the environment is exactly the installed one")
-            self.assertEqual(json.dumps(self.config(base), sort_keys=True), json.dumps(self.config(base, {}), sort_keys=True))
-
-    def test_each_switch_outside_its_default_by_set_gives_exactly_its_entries(self):
-        for sid, entries in ENV.items():          # --set STRATA_KVA=1 turns KVA on; the other two are turned off by their entries
-            base = QWEN
-            cfg = self.config(base, S.settings_from_pairs([f"{k}={v}" for k, v in entries.items()]))
-            self.assertEqual(cfg["env"], {**base["env"], **entries}, sid)
-            self.assertEqual(cfg["args"], self.config(base)["args"], "no engine flag changes")
-
-    def test_off_again_puts_the_default_back(self):
-        cfg = self.config(QWEN, S.settings_from_pairs(["STRATA_KVA=off"]))
-        self.assertEqual(cfg["env"], QWEN["env"])
-        turned_on = {**QWEN, "env": {**QWEN["env"], "STRATA_KVA": "1"}}
-        self.assertEqual(self.config(turned_on, S.settings_from_pairs(["STRATA_KVA=off"]))["env"], QWEN["env"])
-        old = {**QWEN, "env": {**QWEN["env"], "STRATA_KVA": "0"}}
-        self.assertEqual(self.config(old, S.settings_from_pairs(["STRATA_KVA=off"]))["env"], QWEN["env"])
-
-    def test_the_advanced_table_lists_only_the_switches_that_apply(self):
-        def names(cfg, gpus, extra=None):
-            rows = P.build_rows(None, cfg["args"], None, cfg["env"], None, extra or {}, P.switch_params(W.applicable(cfg, gpus)))
-            return [r.name for r in rows if r.name in W.env_names()]
-        # (STRATA_DEFAULTS, the Qwen "0.2.6 behaviour" row, closes every Qwen table)
-        self.assertEqual(names(QWEN, [RTX]), ["STRATA_KVA", "STRATA_ROUTE_TAIL_SKIP", "STRATA_DEFAULTS"])
-        self.assertEqual(names(QWEN, [RTX3060]), ["STRATA_KVA", "STRATA_ROUTE_PRIOR", "STRATA_ROUTE_TAIL_SKIP", "STRATA_DEFAULTS"])
-        self.assertEqual(names({**QWEN, "backend": "hip"}, [R9700]), ["STRATA_KVA", "STRATA_PCIE_FRAC_DEFAULT", "STRATA_ROUTE_TAIL_SKIP", "STRATA_DEFAULTS"])
-        self.assertEqual(names({**QWEN, "backend": "sycl"}, [R9700]), ["STRATA_DEFAULTS"])
-        self.assertEqual(names(QWEN36, [RTX]), ["STRATA_ROUTE_TAIL_SKIP", "STRATA_DEFAULTS"])
-
-    def test_the_qwen_0_2_6_row_in_the_advanced_table(self):
-        rows = P.build_rows(None, QWEN["args"], None, QWEN["env"], None, {}, P.switch_params(W.applicable(QWEN, [RTX])))
-        row = next(r for r in rows if r.name == "STRATA_DEFAULTS")
-        self.assertEqual((row.default, row.yours, row.known), ("off", "", True))
-        self.assertIn("Qwen: 0.2.6 behaviour", row.description)
-        self.assertIn("off by default; set 026 to turn on", row.description)
-        cfg = derive_config(QWEN, S.LaunchSettings(extra=S.settings_from_pairs(["STRATA_DEFAULTS=026"])), bool_flags=frozenset())
-        self.assertEqual(cfg["env"], {**QWEN["env"], "STRATA_DEFAULTS": "026"})
-        self.assertEqual(derive_config(QWEN, S.LaunchSettings(), bool_flags=frozenset())["env"], QWEN["env"], "a default launch carries nothing")
-
-    def test_a_row_shows_its_default_until_it_is_changed_and_explains_itself(self):
-        rows = P.build_rows(None, QWEN["args"], None, QWEN["env"], None, {}, P.switch_params(W.applicable(QWEN, [RTX])))
-        row = next(r for r in rows if r.name == "STRATA_KVA")
-        self.assertEqual((row.name, row.default, row.tuned, row.yours, row.known), ("STRATA_KVA", "off", "off", "", True))
-        self.assertIn("Faster long prompts", row.description)
-        self.assertIn("off by default; set 1 to turn on", row.description)
-        self.assertIn("answers about long documents can miss or mix up details", row.description)
-        on = P.build_rows(None, QWEN["args"], None, QWEN["env"], None, {"STRATA_KVA": "1"}, P.switch_params(W.applicable(QWEN, [RTX])))
-        self.assertEqual(next(r for r in on if r.name == "STRATA_KVA").yours, "1")
-        hip = {**QWEN, "backend": "hip"}
-        radeon = next(r for r in P.build_rows(None, hip["args"], None, hip["env"], None, {}, P.switch_params(W.applicable(hip, [R9700]))) if r.name == "STRATA_PCIE_FRAC_DEFAULT")
-        self.assertEqual(radeon.default, "on")
-        self.assertIn("on by default; set old to turn off", radeon.description)
-
-
 class PictureReaderGone(unittest.TestCase):
     """0.2.16: the "Picture reader" row (STRATA_VISION_TOWER=mtmd for llama.cpp's reader) is gone with llama.cpp's reader: Strata's own reader is the only
     one.  No switch, app row or Terminal row offers it any more; a run config that still carries the entry is left as it is (strata-vision ignores it)."""
@@ -230,10 +153,6 @@ class PictureReaderGone(unittest.TestCase):
         self.assertNotIn("STRATA_VISION_TOWER", W.env_names())
         for backend, gpus in (("cuda", [RTX]), ("hip", [R9700]), ("hip", [STRIX]), ("sycl", []), ("metal", []), ("cpu", []), (None, [])):
             self.assertNotIn("picture_reader", ids({**self.PICS, "backend": backend}, gpus), backend)
-
-    def test_an_old_entry_stays_in_the_file(self):
-        cfg = {**self.PICS, "env": {**QWEN["env"], "STRATA_VISION_TOWER": "mtmd"}}
-        self.assertEqual(derive_config(cfg, S.LaunchSettings(), bool_flags=frozenset())["env"], cfg["env"])
 
 
 if __name__ == "__main__":

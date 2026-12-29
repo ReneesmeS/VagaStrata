@@ -37,8 +37,6 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT))
-from strata_control import hipblaslt_tuning as ht  # noqa: E402
 
 ASSET = "strata-windows-x64-hip.zip"
 PROGRAMS = ("strata.exe", "strata-device.exe")
@@ -201,12 +199,6 @@ def main() -> int:
     if split2 is not None and split2.is_file():
         meta["split"] = ["strata-split-2-amd.exe"]
     (stage / "BUILD.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
-    # the hipBLASLt tuning tables of tools/hip for these archs and exactly this hipBLASLt version, in tuning/ (strata_control/hipblaslt_tuning.py):
-    # the engine start points STRATA_HIPBLASLT_TUNING at the one for the card; an arch without a table keeps plain hipBLAS
-    tables = ht.stage_tables(stage, archs, meta["hipblaslt_version"], ROOT / "tools" / "hip")
-    for arch, have in ht.missing_report(archs, meta["hipblaslt_version"], ROOT / "tools" / "hip").items():
-        print(f"no hipBLASLt table for {arch} with hipBLASLt {meta['hipblaslt_version']} (the repo has: {', '.join(map(str, have)) or 'none'}): plain hipBLAS there")
-    print("hipBLASLt tuning tables:", ", ".join(tables) or "none")
 
     z = a.out / ASSET
     z.unlink(missing_ok=True)

@@ -13,8 +13,8 @@ Test machine: RTX 5060 Laptop GPU 8 GB (sm_120), Intel Core Ultra 7 251HX, 32 GB
 - **NVIDIA only.** The fork builds and tests only the CUDA backend. SYCL and Metal are removed. The HIP code stays
   inside the shared CUDA sources until Phase B; it is not built or tested (see the [roadmap](ROADMAP.md)). [V]
 - **One machine class.** We test only the machine above, on Windows 11. A Linux build is not tested. [V]
-- **Pictures cost RAM and speed while the reader runs.** The CPU picture reader (`vagastrata-vision.exe`) works with this
-  model: 4.6 to 6.6 s for a picture when the reader must start, 1.4 s from the cache, about 300 tokens of context,
+- **Pictures cost RAM and speed while the reader runs.** The CPU picture reader (`vagastrata-vision.exe`) works with
+  this model: 4.6 to 6.6 s for a picture when the reader must start, 1.4 s from the cache, about 300 tokens of context,
   and 0.98 GiB of RAM while it runs. While it is loaded (idle), the write speed is about 9% lower and the read speed
   about 3% lower ([EXP-0018](../research/EXP-0018-pictures-run-config.md)); with `"elastic": true` it stops after
   `elastic_idle_s` seconds without a picture (60 s in [RUN.md](RUN.md)). The GPU reader needs 1.1 GiB of VRAM, which the
@@ -25,8 +25,8 @@ Test machine: RTX 5060 Laptop GPU 8 GB (sm_120), Intel Core Ultra 7 251HX, 32 GB
 
 - **CUDA toolkit version.** Use CUDA 13.0.x. Do not use 13.2.0 or 13.2.1: upstream reports that they make wrong
   code for sm_120, and that 13.2.2 is correct. [C] CUDA 12.9 and 13.0 also make wrong code for one pattern: a byte
-  store of the bits of an FP16 value (upstream `d6712de45`). Our tree has it in two kernels that the run config of
-  RUN.md does not run; the port of the fix is in the [roadmap](ROADMAP.md). [V]
+  store of the bits of an FP16 value. Two kernels had it; since 2026-12-28 they use another form (upstream
+  `d6712de45`). The run config of RUN.md does not run them. [V]
 - **Visual Studio.** CUDA 13.0 to 13.2 accept only Visual Studio 2022 (version 17). [V]
 
 ## Memory (8 GB VRAM, 32 GB RAM)
@@ -94,8 +94,12 @@ Test machine: RTX 5060 Laptop GPU 8 GB (sm_120), Intel Core Ultra 7 251HX, 32 GB
   3 GiB of VRAM is free for the expert cache and the draft layer. [V]
 - **The expert cache at 256K.** With the whole KV cache in VRAM, the expert cache holds about 70 of the 10,240 experts,
   and nearly all experts run on the CPU. With the KV cache in RAM (`--kv-resident 20480`), it holds about 2,000 experts
-  with DFlash2 and 1,930 with the draft layer ([EXP-0030](../research/EXP-0030-dflash2.md)), and 70 to 80% of the expert
-  work of a written token hits it. [V]
+  with DFlash2 and 1,930 with the draft layer ([EXP-0030](../research/EXP-0030-dflash2.md)). 70 to 80% of the expert
+  work of a written token then hits it. With `--vram-physical`, as in the run config, it holds 2,472 experts
+  ([EXP-0034](../research/EXP-0034-engine-round-0.2.44.md)). [V]
+- **`--vram-physical` leaves about 400 MiB of VRAM free.** When another program needs more, for example a game, Windows
+  can move GPU memory to the RAM. We tested only a small CUDA program beside the engine (0.3 GiB): nothing ended. Leave
+  the option out when the graphics card drives a display (decision D-030, EXP-0034). [V]
 - **No KV growth at 256K.** `--kv-grow` needs every expert in RAM, and the RAM copy mode does not have that. The KV
   cache in RAM works: with `--kv-resident 20480`, the whole KV cache (2.58 GiB at 256K) is in page-locked RAM, and
   20,480 cells of each QSA layer stay in VRAM. At 24K, 94% of the KV reads hit VRAM. The output does not change
@@ -159,25 +163,34 @@ Test machine: RTX 5060 Laptop GPU 8 GB (sm_120), Intel Core Ultra 7 251HX, 32 GB
 
 ## Code
 
-- **The server depends on upstream setup code.** `serve` imports about 140 modules of `strata_control` and
-  `strata_cli` (the installer and the launcher). They stay until Phase B. [V]
-- **Python code of removed models.** The engines of Qwen3.6, Inkling 2, Hy4-Flash and Ling 3.2 are removed. Phase B1
-  removed their tests, test data, mock engines and tools. Their server dialects, tokenizers and Control modules, and
-  two tests whose helpers other tests import, stay until step B2. [V]
+- **No installer.** You write the run config by hand, as in [RUN.md](RUN.md) (decision D-028). The server uses 21 files
+  of upstream's Control code (`terminal/strata_control`, 4,983 lines). [V]
+- **Words for removed models.** A few kept files still have rules and texts for Inkling 2, Hy4-Flash and Ling 3.2.
+  Examples are `speed_switches.py` and `vision_reader.py` in `terminal/strata_control`. They have no effect here. [V]
+- **The chat page has no `xhigh`.** Its highest thinking level is `high`. Set `xhigh` in a request or in the run config
+  ([RUN.md](RUN.md)). [V]
+- **No second start for an engine that starts later.** With `--lazy`, the engine starts with the first request. When
+  DFlash2 does not load then, the server tries three times with DFlash2 and answers with HTTP 503. Only a start
+  together with the server is repeated without a drafter. [V]
+- **A model that insists on its stop.** When a reply stops inside a tool call, the server continues it at most four
+  times. Then the client gets a call without an end, and the answer names it (`strata_unread_tool_markup`). Each time,
+  the engine reads the reply again: about 2 s, and up to 11 s for a long one
+  ([EXP-0033](../research/EXP-0033-replies-read-again.md)). [V]
+- **Old calls as raw text.** With Qwen4, a client can send an earlier tool call as text in the `content` of a reply, not
+  in `tool_calls`. Then the tags are text for the model, unless the server still has the tokens of that reply. [V]
+- **A client that drops the thinking fills the context faster.** The server puts the thinking of earlier replies back
+  into the prompt, because the template of Qwen4 keeps it. It leaves the thinking out when the prompt fills 85% of the
+  context. `STRATA_RESTORE_REASONING=0` turns this off. [V]
 - **Picture generation in the server.** `serve/images.py` (picture generation with stable-diffusion.cpp) stays until
-  step B2. Phase B1 removed the tools that built Strata's own parts into stable-diffusion.cpp (`terminal/tools/image`).
-  This fork does not use picture generation. The picture reader does not use it. [V]
+  a later step (B2 of the [roadmap](ROADMAP.md)). Phase B1 removed the tools that built Strata's own parts into
+  stable-diffusion.cpp (`terminal/tools/image`). This fork does not use picture generation. The picture reader does not
+  use it. [V]
 - **Many switches.** The engine code reads 948 named `STRATA_*` environment switches (`tools/settings_register.py
   --names`, 2026-12-22). Most are for other hardware or old experiments. [V]
-- **Known test failures on Windows.** `tools/check` (`py-serve`, `py-tools`, `py-tests`) gives these failures on the
-  test laptop (2026-12-22). [V]
-  - `py-serve` (2,282 passed): `test_server_script_mode.py`, and a few tests that start a stand-in engine (this time
-    three picture-reader tests, which pass when they run alone). The test harness cannot delete a log file that the
-    stand-in engine still holds open, so the count changes from run to run. `test_parser_long_values.py` measures time
-    and can fail when the machine is busy.
-  - `py-tools` (1,746 passed): 2 failures in `test_exit_with_parent.py` (also on the tree before Phase A, `0b200c224`).
-    The `python.exe` of a virtual environment is a launcher that stays alive as a second process. With the base Python,
-    all 6 tests of this file pass.
-  - `py-tests` (3,737 passed): none.
-  - One after the other, the three suites take about one hour. In ten parallel parts (`--shard`), they took 10.5
-    minutes, and all programs together wrote 2.6 GB to the SSD.
+- **Python tests on Windows.** `tools/check` (`py-serve`, `py-tools`, `py-tests`) gives no failure on the test laptop
+  (2026-12-28): 3,084 tests passed, and 154 were skipped. [V]
+  - Most skipped tests need Linux, a tokenizer or a package that is not installed.
+  - Some tests measure time: `test_parser_long_values.py`, `test_monitor.py` and `test_connection_deadline.py`. They can
+    fail when other programs use the CPU. Run them again alone.
+  - One after the other, the three suites take about 18 minutes [E]. In 11 parallel parts (`--shard`), they took 7
+    minutes, and all programs together wrote 0.4 GB to the SSD.

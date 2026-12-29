@@ -692,9 +692,9 @@ class TablesMatchTheSources(unittest.TestCase):
         self.assertTrue(Q.expert_pair_ok("cuda", 21, 23, 2048, 512))
         self.assertTrue(Q.expert_pair_ok("cuda", 12, 7, 2560, 640))
 
-    def test_projector_types_come_from_the_control(self):
-        from strata_control.models import OUR_PROJECTOR_TYPES
-        self.assertEqual(set(OUR_PROJECTOR_TYPES), {"qwen3vl_merger"})
+    def test_projector_types_are_those_of_the_picture_reader(self):
+        source = (pathlib.Path(Q.__file__).resolve().parent / "vision" / "own" / "vit_geometry.cpp").read_text(encoding="utf-8")
+        self.assertEqual(set(re.findall(r'g\.projector != "(\w+)"', source)), Q.OUR_PROJECTOR_TYPES)
 
     def test_reference_tokenizer_is_flash_nexts(self):
         fix = load_fixture("fn_unsloth_ud_q4_k_xl")["files"][0]["metadata"]

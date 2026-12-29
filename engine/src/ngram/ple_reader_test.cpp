@@ -351,6 +351,61 @@ void prefetched_keys_are_reused(const std::string& dir) {
     if (g_fail == 0) std::printf("ple prefetched-key reuse (reordered, duplicated, subset), Direct vs Mmap bytes: OK\n");
 }
 
+/// A window waits for the rows of its own tokens only.  The drafts that it did not take are still being read while the next windows
+/// ask for rows: their slots must not be used again before their reads have ended, or a late read writes into another token's rows.
+void a_window_waits_only_for_its_rows(const std::string& dir) {
+    const k::PleFormatInfo* fmt = nullptr;
+    for (int i = 0; i < k::ple_format_count(); ++i)
+        if (std::string(k::ple_formats()[i].name) == "IQ4_NL") fmt = &k::ple_formats()[i];
+    if (fmt == nullptr) { CHECK(false, "no IQ4_NL format"); return; }
+    const uint32_t rows = 60000;
+    const std::string path = write_format_table(dir, *fmt, rows);
+    if (path.empty()) { CHECK(false, "cannot write the table"); return; }
+    k::PleTable mapped, t;
+    k::PleIoOptions mio, io;
+    std::string err;
+    mio.mode = k::PleIo::Mmap;
+    if (!mapped.open(path, err, mio)) { CHECK(false, "mapped open: %s", err.c_str()); return; }
+    io.mode = k::PleIo::Direct;
+    io.cache_rows = 0;
+    io.max_inflight = 16;       // one token's reads at a time, so that eight tokens take eight delays
+    io.io_thread = true;
+    io.keepalive_ms = 0;
+    if (!t.open(path, err, io)) { CHECK(false, "direct open: %s", err.c_str()); return; }
+    t.set_injected_delay_us(15000);
+    std::mt19937 rng(20261227);
+    const size_t tok = (size_t) k::PLE_N_HEADS * k::PLE_HEAD_DIM;
+    auto token = [&] { std::vector<uint32_t> r(k::PLE_N_HEADS); for (auto& x : r) x = rng() % rows; return r; };
+    auto gather = [&](const std::vector<std::vector<uint32_t>>& toks, const char* what) {
+        std::vector<uint32_t> r;
+        for (const auto& x : toks) r.insert(r.end(), x.begin(), x.end());
+        std::vector<float> out(toks.size() * tok), ref(toks.size() * tok);
+        std::string e;
+        CHECK(t.gather_batch(r.data(), toks.size(), out.data(), e), "%s: %s", what, e.c_str());
+        CHECK(mapped.gather_batch(r.data(), toks.size(), ref.data(), e), "%s: mapped: %s", what, e.c_str());
+        CHECK(std::memcmp(out.data(), ref.data(), out.size() * sizeof(float)) == 0, "%s: bytes differ from the mapped reader", what);
+    };
+    using Clock = std::chrono::steady_clock;
+    std::vector<std::vector<uint32_t>> toks(8);
+    for (auto& x : toks) x = token();
+    const auto t0 = Clock::now();
+    for (const auto& x : toks) t.prefetch_rows(x.data());
+    gather({toks[0]}, "the first of eight tokens");
+    const double first = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+    CHECK(first < 75.0, "one token of eight waited %.0f ms: about 15 ms is its own time, 120 ms that of all", first);
+    gather({toks[7], toks[3]}, "two that the window before did not take");   // not live any more: read again, with the same bytes
+    for (int round = 0; round < 60; ++round) {     // a new block of drafts each round, a part of it taken, late reads all the time
+        std::vector<std::vector<uint32_t>> block(1 + rng() % 8), take;
+        for (auto& x : block) x = rng() % 5 == 0 ? toks[rng() % toks.size()] : token();
+        for (const auto& x : block) t.prefetch_rows(x.data());
+        const size_t n = 1 + rng() % block.size();
+        for (size_t i = 0; i < n; ++i) take.push_back(rng() % 9 == 0 ? token() : block[i]);
+        gather(take, "a round");
+        toks[(size_t) round % toks.size()] = block.back();
+    }
+    if (g_fail == 0) std::printf("a window waits only for its own rows (one of eight tokens: %.0f ms), 60 rounds with late reads, Direct vs Mmap bytes: OK\n", first);
+}
+
 /// #3602: the table the way the engine uses it - one PleTable shared by the prompt path (big gather_batch calls on a
 /// thread of their own, as prefill's std::async does), the decode window (prefetch_rows for each token, then
 /// gather_batch of the window) and the single-token gather, all at once, with a row cache that evicts all the time
@@ -553,6 +608,7 @@ void all_formats_round_trip(const std::string& dir) {
     bf16_widening_is_exact();                      // BF16's own claim: a shift, exact for every pattern
     bad_sizes_are_refused(dir);
     prefetched_keys_are_reused(dir);
+    a_window_waits_only_for_its_rows(dir);
     table_is_consistent_under_concurrent_use(dir);
     CHECK(k::ple_format_count() > 0, "no formats");
     for (int i = 0; i < k::ple_format_count(); ++i) {
